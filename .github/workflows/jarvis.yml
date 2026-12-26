@@ -46,7 +46,7 @@ jobs:
                   minSdk 30
                   targetSdk 34
                   versionCode((System.getenv('GITHUB_RUN_NUMBER') ?: '1') as int)
-                  versionName '10.0'
+                  versionName '11.0'
               }
           }
           dependencies {
@@ -66,6 +66,8 @@ jobs:
               <uses-permission android:name="com.android.alarm.permission.SET_ALARM"/>
               <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW"/>
               <uses-permission android:name="android.permission.VIBRATE"/>
+              <uses-permission android:name="android.permission.CAMERA"/>
+              <uses-feature android:name="android.hardware.camera" android:required="false"/>
               <queries>
                   <intent><action android:name="android.intent.action.TTS_SERVICE"/></intent>
               </queries>
@@ -76,6 +78,8 @@ jobs:
                           <category android:name="android.intent.category.LAUNCHER"/>
                       </intent-filter>
                   </activity>
+                  <activity android:name=".HoloActivity" android:exported="false"
+                      android:configChanges="orientation|screenSize|screenLayout|keyboardHidden"/>
                   <service android:name=".JarvisService" android:exported="false"
                       android:foregroundServiceType="microphone"/>
               </application>
@@ -278,6 +282,85 @@ jobs:
           }
           EOF
 
+          cp holo.html app/src/main/assets/holo.html
+          cat > app/src/main/java/com/meu/jarvis/HoloActivity.java <<'EOF'
+          package com.meu.jarvis;
+
+          import android.Manifest;
+          import android.app.Activity;
+          import android.content.pm.PackageManager;
+          import android.os.Bundle;
+          import android.view.WindowManager;
+          import android.webkit.PermissionRequest;
+          import android.webkit.WebChromeClient;
+          import android.webkit.WebResourceRequest;
+          import android.webkit.WebResourceResponse;
+          import android.webkit.WebView;
+          import android.webkit.WebViewClient;
+
+          public class HoloActivity extends Activity {
+              private static final String ENDERECO = "https://jarvis.local/holo.html";
+              private WebView web;
+
+              @Override
+              protected void onCreate(Bundle state) {
+                  super.onCreate(state);
+                  getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                  web = new WebView(this);
+                  web.getSettings().setJavaScriptEnabled(true);
+                  web.getSettings().setMediaPlaybackRequiresUserGesture(false);
+                  web.setWebViewClient(new WebViewClient() {
+                      @Override
+                      public WebResourceResponse shouldInterceptRequest(WebView v, WebResourceRequest r) {
+                          if (!ENDERECO.equals(r.getUrl().toString())) return null;
+                          try {
+                              return new WebResourceResponse("text/html", "UTF-8",
+                                      getAssets().open("holo.html"));
+                          } catch (java.io.IOException e) {
+                              return null;
+                          }
+                      }
+
+                      @Override
+                      public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest r) {
+                          return !ENDERECO.equals(r.getUrl().toString());
+                      }
+                  });
+                  web.setWebChromeClient(new WebChromeClient() {
+                      @Override
+                      public void onPermissionRequest(PermissionRequest pedido) {
+                          if ("jarvis.local".equals(pedido.getOrigin().getHost())) {
+                              pedido.grant(new String[]{PermissionRequest.RESOURCE_VIDEO_CAPTURE});
+                          } else {
+                              pedido.deny();
+                          }
+                      }
+                  });
+                  setContentView(web);
+                  if (checkSelfPermission(Manifest.permission.CAMERA)
+                          == PackageManager.PERMISSION_GRANTED) {
+                      web.loadUrl(ENDERECO);
+                  } else {
+                      requestPermissions(new String[]{Manifest.permission.CAMERA}, 2);
+                  }
+              }
+
+              @Override
+              public void onRequestPermissionsResult(int code, String[] perms, int[] results) {
+                  if (results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED) {
+                      web.loadUrl(ENDERECO);
+                  } else {
+                      finish();
+                  }
+              }
+
+              @Override
+              protected void onDestroy() {
+                  web.destroy();
+                  super.onDestroy();
+              }
+          }
+          EOF
           cat > app/src/main/java/com/meu/jarvis/MainActivity.java <<'EOF'
           package com.meu.jarvis;
 
@@ -462,6 +545,9 @@ jobs:
                   tela.addView(salvar);
                   tela.addView(ligar);
                   tela.addView(desligar);
+              Button holo = botao("HOLOGRAMA", 0x00000000, cor);
+              holo.setOnClickListener(v -> startActivity(new Intent(this, HoloActivity.class)));
+              tela.addView(holo);
               Button trocarVoz = botao("TROCAR VOZ", 0x00000000, cor);
               trocarVoz.setOnClickListener(v -> proximaVoz(dados));
               tela.addView(trocarVoz);
@@ -821,7 +907,7 @@ jobs:
                           + "O áudio é o pedido "
                           + "do usuário. Responda em português do Brasil, em no máximo duas frases curtas, "
                           + "sem markdown, listas ou emojis. Chame o usuário de senhor. Agora é "
-                          + agora + ". Você pode criar alarmes e timers usando as funções. Se faltar o "
+                          + agora + ". Você pode criar alarmes e timers e abrir o holograma usando as funções. Se faltar o "
                           + "horário ou a duração, peça para repetir o pedido completo. Não faz "
                           + "outras ações no celular nem pesquisa na internet.";
 
@@ -925,7 +1011,10 @@ jobs:
                                   .put("properties", new JSONObject().put("ativar",
                                           new JSONObject().put("type", "BOOLEAN")))
                                   .put("required", new JSONArray().put("ativar")));
-                  return new JSONArray().put(alarme).put(timer).put(modo);
+                  JSONObject holograma = new JSONObject()
+                          .put("name", "abrir_holograma")
+                          .put("description", "Abre o holograma 3D controlado pelas mãos usando a câmera.");
+                  return new JSONArray().put(alarme).put(timer).put(modo).put(holograma);
               }
 
               private String executar(JSONObject acao) throws Exception {
@@ -933,6 +1022,14 @@ jobs:
                       boolean ativar = acao.getJSONObject("args").getBoolean("ativar");
                       mudarModo(ativar);
                       return ativar ? "Modo Ultron ativado." : "Modo Jarvis restaurado, senhor.";
+                  }
+                  if (acao.getString("name").equals("abrir_holograma")) {
+                      if (!Settings.canDrawOverlays(this)
+                              || getSystemService(android.app.KeyguardManager.class).isKeyguardLocked())
+                          return "Desbloqueie o celular e toque em Holograma no aplicativo, senhor.";
+                      startActivity(new Intent(this, HoloActivity.class)
+                              .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                      return "Abrindo o holograma, senhor.";
                   }
                   if (!Settings.canDrawOverlays(this))
                       return "Abra o aplicativo e toque em Permitir alarmes, senhor.";
