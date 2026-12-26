@@ -9,15 +9,17 @@ video,canvas{position:fixed;inset:0;width:100%;height:100%}
 video{object-fit:cover;opacity:.45}
 canvas{touch-action:none}
 #aviso{position:fixed;top:14px;left:10px;right:10px;text-align:center;font-size:13px;pointer-events:none}
-#barra{position:fixed;bottom:18px;left:0;right:0;display:flex;justify-content:center;gap:10px}
-button{background:#02060fcc;color:#4fe3ff;border:1px solid #4fe3ff;border-radius:8px;padding:14px 16px;font-family:monospace}
+#barra{position:fixed;bottom:12px;left:4px;right:4px;display:flex;flex-wrap:wrap;justify-content:center;gap:6px}
+#resumo{position:fixed;top:56px;left:14px;right:14px;text-align:center;font-size:12px;color:#bfefff;pointer-events:none}
+button{background:#02060fcc;color:#4fe3ff;border:1px solid #4fe3ff;border-radius:8px;padding:11px 12px;font-family:monospace}
 </style>
 </head>
 <body>
 <video id="video" autoplay playsinline muted></video>
 <canvas id="tela"></canvas>
 <div id="aviso">Ligando a câmera...</div>
-<div id="barra"><button id="prox">PRÓXIMO</button><button id="virar">VIRAR CÂMERA</button><button id="zerar">CENTRAR</button></div>
+<div id="resumo"></div>
+<div id="barra"><button id="prox">PRÓXIMO</button><button id="virar">VIRAR CÂMERA</button><button id="zerar">CENTRAR</button><button id="nomes">NOMES</button><button id="foto">FOTO</button></div>
 <script type="module">
 const video = document.getElementById('video');
 const tela = document.getElementById('tela');
@@ -56,6 +58,60 @@ const modelos = [
   }))]
 ];
 
+// ---------- projetos pedidos por voz ----------
+function peca(p) {
+  const n = (v, d) => Number.isFinite(+v) ? Math.max(-20, Math.min(20, +v)) : d;
+  const [sx, sy, sz] = [0, 1, 2].map(i => Math.abs(n((p.tam || [])[i], 1)) / 2);
+  const [ax, ay, az] = [0, 1, 2].map(i => n((p.rot || [])[i], 0) / 20 * 0 + (Number.isFinite(+(p.rot || [])[i]) ? +p.rot[i] : 0) * Math.PI / 180);
+  const pos = [0, 1, 2].map(i => n((p.pos || [])[i], 0));
+  const girar = ([x, y, z]) => {
+    [y, z] = [y * Math.cos(ax) - z * Math.sin(ax), y * Math.sin(ax) + z * Math.cos(ax)];
+    [x, z] = [x * Math.cos(ay) + z * Math.sin(ay), z * Math.cos(ay) - x * Math.sin(ay)];
+    [x, y] = [x * Math.cos(az) - y * Math.sin(az), x * Math.sin(az) + y * Math.cos(az)];
+    return [x + pos[0], y + pos[1], z + pos[2]];
+  };
+  const linhas = [];
+  const anel = (y, rx_, rz) => linhas.push(Array.from({length: 17}, (_, i) =>
+    girar([rx_ * Math.cos(i / 16 * T), y, rz * Math.sin(i / 16 * T)])));
+  if (p.tipo === 'caixa') {
+    const q = (y) => [[-sx, y, -sz], [sx, y, -sz], [sx, y, sz], [-sx, y, sz], [-sx, y, -sz]].map(girar);
+    linhas.push(q(-sy), q(sy));
+    for (const [x, z] of [[-sx, -sz], [sx, -sz], [sx, sz], [-sx, sz]]) linhas.push([girar([x, -sy, z]), girar([x, sy, z])]);
+  } else if (p.tipo === 'cilindro' || p.tipo === 'cone') {
+    const topo = p.tipo === 'cone' ? 0 : 1;
+    anel(-sy, sx, sz); if (topo) anel(sy, sx, sz);
+    for (let i = 0; i < 8; i++) {
+      const c = Math.cos(i / 8 * T), s = Math.sin(i / 8 * T);
+      linhas.push([girar([sx * c, -sy, sz * s]), girar([sx * c * topo, sy, sz * s * topo])]);
+    }
+  } else if (p.tipo === 'toro') {
+    for (let j = 0; j < 6; j++) { const b = j / 6 * T, r = 1 + .2 * Math.cos(b); anel(sy * Math.sin(b), sx * r, sz * r); }
+  } else {
+    for (let j = 1; j < 7; j++) { const b = (j / 7 - .5) * Math.PI; anel(sy * Math.sin(b), sx * Math.cos(b), sz * Math.cos(b)); }
+    for (let i = 0; i < 8; i++) linhas.push(Array.from({length: 11}, (_, j) => {
+      const b = (j / 10 - .5) * Math.PI, a = i / 8 * T;
+      return girar([sx * Math.cos(b) * Math.cos(a), sy * Math.sin(b), sz * Math.cos(b) * Math.sin(a)]);
+    }));
+  }
+  return {nome: String(p.nome || '').slice(0, 24), linhas, centro: pos};
+}
+
+function carregarProjeto() {
+  try {
+    const dados = JSON.parse(window.Android ? window.Android.projeto() : '');
+    const pecas = dados.pecas.slice(0, 40).map(peca);
+    const todos = pecas.flatMap(p => p.linhas.flat());
+    const min = [0, 1, 2].map(i => Math.min(...todos.map(v => v[i])));
+    const max = [0, 1, 2].map(i => Math.max(...todos.map(v => v[i])));
+    const k = 2.4 / Math.max(.001, ...max.map((v, i) => v - min[i]));
+    // no projeto o Y aponta para cima; na tela, para baixo
+    const ajusta = v => [(v[0] - (min[0] + max[0]) / 2) * k, -(v[1] - (min[1] + max[1]) / 2) * k, (v[2] - (min[2] + max[2]) / 2) * k];
+    pecas.forEach(p => { p.linhas = p.linhas.map(l => l.map(ajusta)); p.centro = ajusta(p.centro); });
+    modelos.unshift([String(dados.titulo || 'PROJETO').toUpperCase().slice(0, 30), pecas.flatMap(p => p.linhas), pecas, String(dados.resumo || '')]);
+  } catch (e) { /* sem projeto salvo */ }
+}
+carregarProjeto();
+let comNomes = true;
 let atual = 0, rx = -0.5, ry = 0, escala = 1, px = 0, py = 0, vx = 0, vy = 0;
 let maos = [], antes = null;
 const alvo = {rx, ry, escala, px, py};
@@ -65,6 +121,16 @@ function proximo() { atual = (atual + 1) % modelos.length; }
 function centrar() { alvo.rx = -0.5; alvo.ry = 0; alvo.escala = 1; alvo.px = 0; alvo.py = 0; vx = vy = 0; }
 document.getElementById('prox').onclick = proximo;
 document.getElementById('zerar').onclick = centrar;
+document.getElementById('nomes').onclick = () => comNomes = !comNomes;
+document.getElementById('foto').onclick = () => {
+  const foto = document.createElement('canvas');
+  foto.width = tela.width; foto.height = tela.height;
+  const f = foto.getContext('2d');
+  f.fillStyle = '#02060f'; f.fillRect(0, 0, foto.width, foto.height);
+  f.drawImage(tela, 0, 0);
+  aviso.textContent = window.Android && window.Android.salvarFoto(foto.toDataURL('image/png').split(',')[1])
+    ? 'Foto salva na galeria' : 'Não consegui salvar a foto';
+};
 
 // ---------- toque na tela (reserva) ----------
 let dedo = null;
@@ -183,7 +249,24 @@ function desenhar() {
   }
   g.globalCompositeOperation = 'source-over';
   g.fillStyle = '#4fe3ff'; g.font = '14px monospace'; g.textAlign = 'center';
-  g.fillText(modelos[atual][0], W / 2, H - 88);
+  g.fillText(modelos[atual][0], W / 2, H - 130);
+  const pecas = modelos[atual][2];
+  if (pecas && comNomes) {
+    g.font = '10px monospace';
+    const vistos = new Set();
+    for (const p of pecas) {
+      if (!p.nome || vistos.has(p.nome) || vistos.size >= 8) continue;
+      vistos.add(p.nome);
+      const [x, y] = proj(p.centro), dx = x < cx ? -40 : 40;
+      g.strokeStyle = 'rgba(255,255,255,.5)'; g.lineWidth = 1;
+      g.beginPath(); g.moveTo(x, y); g.lineTo(x + dx, y - 18); g.stroke();
+      g.textAlign = dx < 0 ? 'right' : 'left';
+      g.fillStyle = '#ffffff'; g.fillText(p.nome, x + dx, y - 20);
+    }
+  }
+  const resumo = document.getElementById('resumo');
+  const texto = modelos[atual][3] || '';
+  if (resumo.textContent !== texto) resumo.textContent = texto;
   requestAnimationFrame(desenhar);
 }
 desenhar();

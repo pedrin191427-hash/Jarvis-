@@ -46,7 +46,7 @@ jobs:
                   minSdk 30
                   targetSdk 34
                   versionCode((System.getenv('GITHUB_RUN_NUMBER') ?: '1') as int)
-                  versionName '12.0'
+                  versionName '13.0'
               }
           }
           dependencies {
@@ -78,7 +78,7 @@ jobs:
                           <category android:name="android.intent.category.LAUNCHER"/>
                       </intent-filter>
                   </activity>
-                  <activity android:name=".HoloActivity" android:exported="false"
+                  <activity android:name=".HoloActivity" android:exported="false" android:launchMode="singleTop"
                       android:configChanges="orientation|screenSize|screenLayout|keyboardHidden"/>
                   <service android:name=".JarvisService" android:exported="false"
                       android:foregroundServiceType="microphone"/>
@@ -288,7 +288,14 @@ jobs:
 
           import android.Manifest;
           import android.app.Activity;
+          import android.content.ContentValues;
+          import android.content.Intent;
           import android.content.pm.PackageManager;
+          import android.net.Uri;
+          import android.provider.MediaStore;
+          import android.util.Base64;
+          import android.webkit.JavascriptInterface;
+          import java.io.OutputStream;
           import android.os.Bundle;
           import android.view.WindowManager;
           import android.webkit.PermissionRequest;
@@ -309,6 +316,7 @@ jobs:
                   web = new WebView(this);
                   web.getSettings().setJavaScriptEnabled(true);
                   web.getSettings().setMediaPlaybackRequiresUserGesture(false);
+                  web.addJavascriptInterface(new Ponte(), "Android");
                   web.setWebViewClient(new WebViewClient() {
                       @Override
                       public WebResourceResponse shouldInterceptRequest(WebView v, WebResourceRequest r) {
@@ -352,6 +360,38 @@ jobs:
                   } else {
                       finish();
                   }
+              }
+
+              public class Ponte {
+                  @JavascriptInterface
+                  public String projeto() {
+                      return getSharedPreferences("jarvis", MODE_PRIVATE).getString("projeto", "");
+                  }
+
+                  @JavascriptInterface
+                  public boolean salvarFoto(String base64) {
+                      try {
+                          ContentValues v = new ContentValues();
+                          v.put(MediaStore.Images.Media.DISPLAY_NAME,
+                                  "jarvis-" + System.currentTimeMillis() + ".png");
+                          v.put(MediaStore.Images.Media.MIME_TYPE, "image/png");
+                          v.put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/Jarvis");
+                          Uri destino = getContentResolver().insert(
+                                  MediaStore.Images.Media.EXTERNAL_CONTENT_URI, v);
+                          try (OutputStream saida = getContentResolver().openOutputStream(destino)) {
+                              saida.write(Base64.decode(base64, Base64.DEFAULT));
+                          }
+                          return true;
+                      } catch (Exception e) {
+                          return false;
+                      }
+                  }
+              }
+
+              @Override
+              protected void onNewIntent(Intent intent) {
+                  super.onNewIntent(intent);
+                  web.reload();
               }
 
               @Override
@@ -636,6 +676,7 @@ jobs:
           import android.app.NotificationChannel;
           import android.app.NotificationManager;
           import android.app.Service;
+          import android.content.SharedPreferences;
           import android.content.Intent;
           import android.content.pm.ServiceInfo;
           import android.media.AudioFormat;
@@ -907,7 +948,7 @@ jobs:
                           + "O áudio é o pedido "
                           + "do usuário. Responda em português do Brasil, em no máximo duas frases curtas, "
                           + "sem markdown, listas ou emojis. Chame o usuário de senhor. Agora é "
-                          + agora + ". Você pode criar alarmes e timers e abrir o holograma usando as funções. Se faltar o "
+                          + agora + ". Você pode criar alarmes e timers, abrir o holograma e criar projetos 3D usando as funções. Se faltar o "
                           + "horário ou a duração, peça para repetir o pedido completo. Não faz "
                           + "outras ações no celular nem pesquisa na internet.";
 
@@ -1014,14 +1055,88 @@ jobs:
                   JSONObject holograma = new JSONObject()
                           .put("name", "abrir_holograma")
                           .put("description", "Abre o holograma 3D. Use para 'modo holograma', 'holograma' ou 'abrir holograma'.");
-                  return new JSONArray().put(alarme).put(timer).put(modo).put(holograma);
+                  JSONObject projeto = new JSONObject()
+                          .put("name", "criar_projeto")
+                          .put("description", "Cria um holograma ou projeto detalhado em 3D de qualquer coisa que o usuário pedir (ex.: urso, carro, foguete) e mostra na tela.")
+                          .put("parameters", new JSONObject().put("type", "OBJECT")
+                                  .put("properties", new JSONObject().put("pedido",
+                                          new JSONObject().put("type", "STRING")))
+                                  .put("required", new JSONArray().put("pedido")));
+                  return new JSONArray().put(alarme).put(timer).put(modo).put(holograma).put(projeto);
               }
 
+              private String criarProjeto(String pedido) throws Exception {
+                  principal.post(() -> avisar("Criando o projeto..."));
+                  String instrucao = "Você modela objetos em 3D com formas simples. Responda só com JSON: "
+                          + "{\"titulo\": texto curto, \"resumo\": até 2 frases, \"pecas\": [{\"nome\": texto, "
+                          + "\"tipo\": \"esfera\"|\"caixa\"|\"cilindro\"|\"cone\"|\"toro\", \"pos\": [x,y,z] do centro, "
+                          + "\"tam\": [largura,altura,profundidade], \"rot\": [graus em x,y,z]}]}. "
+                          + "Y aponta para cima e Z para a frente. Use de 12 a 35 peças, bem encaixadas e "
+                          + "proporcionais, para o objeto ser reconhecível. Cilindro e cone têm o eixo em Y; "
+                          + "o toro fica deitado no plano XZ. Textos em português.";
+                  JSONObject corpo = new JSONObject()
+                          .put("system_instruction", new JSONObject().put("parts",
+                                  new JSONArray().put(new JSONObject().put("text", instrucao))))
+                          .put("contents", new JSONArray().put(new JSONObject().put("parts",
+                                  new JSONArray().put(new JSONObject().put("text", pedido)))))
+                          .put("generationConfig", new JSONObject()
+                                  .put("responseMimeType", "application/json"));
+                  byte[] envio = corpo.toString().getBytes(StandardCharsets.UTF_8);
+                  String[] modelos = {"gemini-3.8-flash", MODELOS[0]};
+                  SharedPreferences dados = getSharedPreferences("jarvis", MODE_PRIVATE);
+
+                  for (int m = 0; m < modelos.length; m++) {
+                      HttpURLConnection c = (HttpURLConnection) new URL(
+                              "https://generativelanguage.googleapis.com/v1beta/models/"
+                              + modelos[m] + ":generateContent").openConnection();
+                      try {
+                          c.setConnectTimeout(15000);
+                          c.setReadTimeout(90000);
+                          c.setRequestMethod("POST");
+                          c.setRequestProperty("Content-Type", "application/json");
+                          c.setRequestProperty("x-goog-api-key", dados.getString("chave", ""));
+                          c.setDoOutput(true);
+                          try (OutputStream saida = c.getOutputStream()) { saida.write(envio); }
+                          if (c.getResponseCode() != 200) continue;
+                          ByteArrayOutputStream lido = new ByteArrayOutputStream();
+                          try (InputStream entrada = c.getInputStream()) {
+                              byte[] buf = new byte[4096];
+                              for (int n; (n = entrada.read(buf)) > 0; ) lido.write(buf, 0, n);
+                          }
+                          JSONArray partes = new JSONObject(lido.toString("UTF-8"))
+                                  .getJSONArray("candidates").getJSONObject(0)
+                                  .getJSONObject("content").getJSONArray("parts");
+                          StringBuilder texto = new StringBuilder();
+                          for (int i = 0; i < partes.length(); i++) {
+                              JSONObject p = partes.getJSONObject(i);
+                              if (!p.optBoolean("thought")) texto.append(p.optString("text"));
+                          }
+                          JSONObject projeto = new JSONObject(texto.toString());
+                          if (projeto.getJSONArray("pecas").length() == 0) continue;
+                          dados.edit().putString("projeto", projeto.toString()).commit();
+
+                          if (!Settings.canDrawOverlays(this)
+                                  || getSystemService(android.app.KeyguardManager.class).isKeyguardLocked())
+                              return "Projeto pronto. Desbloqueie e toque em Holograma, senhor.";
+                          startActivity(new Intent(this, HoloActivity.class).addFlags(
+                                  Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP));
+                          return "Projeto na tela, senhor.";
+                      } catch (Exception e) {
+                          // tenta o próximo modelo
+                      } finally {
+                          c.disconnect();
+                      }
+                  }
+                  return "Não consegui criar o projeto agora, senhor.";
+              }
               private String executar(JSONObject acao) throws Exception {
                   if (acao.getString("name").equals("modo_ultron")) {
                       boolean ativar = acao.getJSONObject("args").getBoolean("ativar");
                       mudarModo(ativar);
                       return ativar ? "Modo Ultron ativado." : "Modo Jarvis restaurado, senhor.";
+                  }
+                  if (acao.getString("name").equals("criar_projeto")) {
+                      return criarProjeto(acao.getJSONObject("args").getString("pedido"));
                   }
                   if (acao.getString("name").equals("abrir_holograma")) {
                       if (!Settings.canDrawOverlays(this)
