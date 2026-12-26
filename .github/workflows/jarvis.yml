@@ -46,7 +46,7 @@ jobs:
                   minSdk 30
                   targetSdk 34
                   versionCode((System.getenv('GITHUB_RUN_NUMBER') ?: '1') as int)
-                  versionName '14.0'
+                  versionName '15.0'
               }
           }
           dependencies {
@@ -701,8 +701,6 @@ jobs:
           import org.json.JSONObject;
           import org.vosk.Model;
           import org.vosk.Recognizer;
-          import org.vosk.android.RecognitionListener;
-          import org.vosk.android.SpeechService;
           import org.vosk.android.StorageService;
 
           import java.io.ByteArrayOutputStream;
@@ -717,7 +715,7 @@ jobs:
           import java.util.Date;
           import java.util.Locale;
 
-          public class JarvisService extends Service implements RecognitionListener {
+          public class JarvisService extends Service {
               private static final String[] MODELOS =
                       {"gemini-3.5-flash-lite", "gemini-3.1-flash-lite"};
               private static final int TAXA = 16000;
@@ -728,8 +726,11 @@ jobs:
 
               private final Handler principal = new Handler(Looper.getMainLooper());
               private Model modelo;
-              private Recognizer reconhecedor;
-              private SpeechService ouvinte;
+              private volatile int escuta;
+              private Thread ouvindo;
+              // últimas conversas: {áudio em base64, resposta}
+              private final java.util.ArrayDeque<String[]> memoria = new java.util.ArrayDeque<>();
+              private long ultimaConversa;
               private TextToSpeech voz;
               private PowerManager.WakeLock trava;
               private boolean vozPronta;
@@ -775,15 +776,140 @@ jobs:
               private void ouvir() {
                   if (encerrado) return;
                   ocupado = false;
-                  try {
-                      reconhecedor = new Recognizer(modelo, TAXA, "[\"jarvis\", \"ultron\", \"ultra on\", \"ultra\", \"[unk]\"]");
-                      ouvinte = new SpeechService(reconhecedor, TAXA);
-                      ouvinte.startListening(this);
-                      estado = "OUVINDO";
-                      avisar("Ouvindo. Diga: Jarvis");
-                  } catch (Exception e) {
-                      avisar("Erro no microfone: " + e.getMessage());
+                  int minha = ++escuta;
+                  estado = "OUVINDO";
+                  avisar("Ouvindo. Diga: Jarvis");
+                  Thread anterior = ouvindo;
+                  ouvindo = new Thread(() -> {
+                      try {
+                          if (anterior != null) anterior.join(2000);
+                          esperarChamado(minha);
+                      } catch (Exception e) {
+                          String erro = e.getMessage();
+                          principal.post(() -> avisar("Erro no microfone: " + erro));
+                      }
+                  });
+                  ouvindo.start();
+              }
+
+              private AudioRecord abrirMicrofone() {
+                  int minimo = AudioRecord.getMinBufferSize(TAXA,
+                          AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT);
+                  AudioRecord microfone = new AudioRecord(
+                          MediaRecorder.AudioSource.VOICE_RECOGNITION, TAXA,
+                          AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT,
+                          Math.max(minimo, TAXA));
+                  microfone.startRecording();
+                  return microfone;
+              }
+
+              private static double volume(short[] pedaco) {
+                  double soma = 0;
+                  for (short v : pedaco) soma += (double) v * v;
+                  return Math.sqrt(soma / pedaco.length);
+              }
+
+              private short[] ler(AudioRecord microfone) throws Exception {
+                  short[] pedaco = new short[TAXA / 10];
+                  int lidos = 0;
+                  while (lidos < pedaco.length) {
+                      int n = microfone.read(pedaco, lidos, pedaco.length - lidos);
+                      if (n <= 0) throw new Exception("microfone indisponível");
+                      lidos += n;
                   }
+                  return pedaco;
+              }
+
+              /** Fica esperando "Jarvis", guardando os últimos segundos de áudio. */
+              private void esperarChamado(int minha) throws Exception {
+                  Recognizer r = new Recognizer(modelo, TAXA,
+                          "[\"jarvis\", \"ultron\", \"ultra on\", \"ultra\", \"[unk]\"]");
+                  AudioRecord microfone = null;
+                  try {
+                      microfone = abrirMicrofone();
+                      java.util.ArrayDeque<short[]> antes = new java.util.ArrayDeque<>();
+                      double ruido = 250;
+                      int quieto = 0;
+                      boolean dormindo = false;
+                      while (!encerrado && escuta == minha) {
+                          short[] pedaco = ler(microfone);
+                          antes.add(pedaco);
+                          if (antes.size() > 20) antes.removeFirst();
+                          double v = volume(pedaco);
+                          ruido = v < ruido ? Math.max(80, v) : ruido * 1.01;
+                          ruido = Math.min(ruido, 1500);
+                          quieto = v > Math.max(ruido * 1.8, 250) ? 0 : quieto + 1;
+                          // economia de bateria: em silêncio, o reconhecimento descansa
+                          if (quieto > 25) {
+                              dormindo = true;
+                              continue;
+                          }
+                          String texto = "";
+                          if (dormindo) {
+                              dormindo = false;
+                              r.reset();
+                              Object[] guardado = antes.toArray();
+                              for (int i = Math.max(0, guardado.length - 5); i < guardado.length; i++) {
+                                  short[] p = (short[]) guardado[i];
+                                  texto += r.acceptWaveForm(p, p.length) ? r.getResult() : "";
+                              }
+                              texto += r.getPartialResult();
+                          } else {
+                              texto = r.acceptWaveForm(pedaco, pedaco.length)
+                                      ? r.getResult() : r.getPartialResult();
+                          }
+                          boolean chamouUltron = texto.contains("ultr");
+                          if (chamouUltron || texto.contains("jarvis")) {
+                              atender(minha, microfone, antes, ruido, chamouUltron);
+                              return;
+                          }
+                      }
+                  } finally {
+                      if (microfone != null) microfone.release();
+                      r.close();
+                  }
+              }
+
+              /** Ouviu o nome: se o pedido veio junto, já responde. Se não, diz "Sim?". */
+              private void atender(int minha, AudioRecord microfone,
+                                   java.util.ArrayDeque<short[]> antes, double ruido,
+                                   boolean chamouUltron) throws Exception {
+                  ocupado = true;
+                  estado = "ESCUTANDO";
+                  java.util.List<short[]> tudo = new java.util.ArrayList<>(antes);
+                  double limite = Math.max(ruido * 2, 300);
+                  int vozDepois = 0, silencio = 0;
+                  for (int i = 0; i < 120 && !encerrado; i++) {
+                      short[] pedaco = ler(microfone);
+                      tudo.add(pedaco);
+                      double v = volume(pedaco);
+                      nivel = (float) Math.min(1, v / 3000);
+                      if (v > limite) {
+                          silencio = 0;
+                          if (i >= 3) vozDepois++;
+                      } else {
+                          silencio++;
+                      }
+                      if (i >= 12 && vozDepois < 3) break;
+                      if (vozDepois >= 3 && silencio >= 9) break;
+                  }
+                  microfone.stop();
+                  if (encerrado || escuta != minha) return;
+
+                  byte[] audio = null;
+                  if (vozDepois >= 3) {
+                      ByteBuffer b = ByteBuffer.allocate(tudo.size() * TAXA / 5)
+                              .order(ByteOrder.LITTLE_ENDIAN);
+                      for (short[] p : tudo) for (short x : p) b.putShort(x);
+                      audio = wav(b.array());
+                  }
+                  boolean ativarUltron = chamouUltron && !ultron;
+                  if (ativarUltron) mudarModo(true);
+                  byte[] pedido = audio;
+                  principal.post(() -> {
+                      if (pedido != null) responder(pedido);
+                      else falar(ativarUltron ? "Modo Ultron ativado." : "Sim?", this::escutarPergunta);
+                  });
               }
 
               private void cumprimentar(int tentativas) {
@@ -794,10 +920,7 @@ jobs:
                   }
                   falar("Bem-vindo de volta, senhor. Sistemas online.", this::ouvir);
               }
-              private void soltarMicrofone() {
-                  if (ouvinte != null) { ouvinte.stop(); ouvinte.shutdown(); ouvinte = null; }
-                  if (reconhecedor != null) { reconhecedor.close(); reconhecedor = null; }
-              }
+
 
               private void falar(String texto, Runnable depois) {
                   if (encerrado) return;
@@ -828,41 +951,42 @@ jobs:
                   r.run();
               }
 
-              private void conferir(String texto) {
-                  boolean chamouUltron = texto.contains("ultr");
-                  if (ocupado || !(chamouUltron || texto.contains("jarvis"))) return;
-                  ocupado = true;
-                  soltarMicrofone();
-                  if (chamouUltron && !ultron) {
-                      new Thread(() -> {
-                          mudarModo(true);
-                          principal.post(() -> falar("Modo Ultron ativado.", this::escutarPergunta));
-                      }).start();
-                  } else {
-                      falar("Sim?", this::escutarPergunta);
-                  }
-              }
+
 
               private void escutarPergunta() {
                   estado = "ESCUTANDO";
                   avisar("Pode falar...");
+                  new Thread(() -> {
+                      try {
+                          byte[] audio = gravar();
+                          principal.post(() -> {
+                              if (audio == null) falar("Não ouvi nada, senhor.", this::ouvir);
+                              else responder(audio);
+                          });
+                      } catch (Exception e) {
+                          String erro = e.getMessage();
+                          principal.post(() -> {
+                              avisar("Erro: " + erro);
+                              falar("Não consegui usar o microfone.", this::ouvir);
+                          });
+                      }
+                  }).start();
+              }
+
+              private void responder(byte[] audio) {
                   String chave = getSharedPreferences("jarvis", MODE_PRIVATE)
                           .getString("chave", "");
                   if (chave.isEmpty()) {
                       falar("Falta colocar a chave no aplicativo.", this::ouvir);
                       return;
                   }
+                  estado = "PENSANDO";
+                  avisar("Pensando...");
                   new Thread(() -> {
                       String resposta;
                       try {
-                          byte[] audio = gravar();
-                          if (audio == null) {
-                              principal.post(() -> falar("Não ouvi nada, senhor.", this::ouvir));
-                              return;
-                          }
-                          estado = "PENSANDO";
-                          principal.post(() -> avisar("Pensando..."));
                           resposta = perguntar(chave, audio);
+                          lembrar(audio, resposta);
                       } catch (Exception e) {
                           String erro = e.getMessage();
                           principal.post(() -> avisar("Erro: " + erro));
@@ -871,6 +995,27 @@ jobs:
                       String fala = resposta;
                       principal.post(() -> falar(fala, this::ouvir));
                   }).start();
+              }
+
+              private synchronized void lembrar(byte[] audio, String resposta) {
+                  memoria.add(new String[]{Base64.encodeToString(audio, Base64.NO_WRAP), resposta});
+                  while (memoria.size() > 4) memoria.removeFirst();
+                  ultimaConversa = SystemClock.elapsedRealtime();
+              }
+
+              /** As conversas dos últimos 5 minutos seguidas do pedido novo. */
+              private synchronized JSONArray conversa(JSONObject novo) throws Exception {
+                  if (SystemClock.elapsedRealtime() - ultimaConversa > 300000) memoria.clear();
+                  JSONArray lista = new JSONArray();
+                  for (String[] m : memoria) {
+                      JSONObject audio = new JSONObject().put("mime_type", "audio/wav").put("data", m[0]);
+                      lista.put(new JSONObject().put("role", "user").put("parts",
+                              new JSONArray().put(new JSONObject().put("inline_data", audio))));
+                      lista.put(new JSONObject().put("role", "model").put("parts",
+                              new JSONArray().put(new JSONObject().put("text", m[1]))));
+                  }
+                  return lista.put(new JSONObject().put("role", "user").put("parts",
+                          new JSONArray().put(new JSONObject().put("inline_data", novo))));
               }
 
               private String explicar(String erro) {
@@ -945,8 +1090,9 @@ jobs:
                           + "mas sempre útil e seguro. " : "Você é o Jarvis, um assistente de voz. ")
                           + "Se o pedido for trocar de modo (modo Ultron, modo Jarvis, voltar ao "
                           + "normal, desativar Ultron), chame obrigatoriamente a função modo_ultron. "
-                          + "O áudio é o pedido "
-                          + "do usuário. Responda em português do Brasil, em no máximo duas frases curtas, "
+                          + "O último áudio é o pedido atual "
+                          + "do usuário e pode começar com o chamado Jarvis ou Ultron, que não faz "
+                          + "parte do pedido. Os anteriores são só contexto: nunca repita ações deles. Responda em português do Brasil, em no máximo duas frases curtas, "
                           + "sem markdown, listas ou emojis. Chame o usuário de senhor. Agora é "
                           + agora + ". Você pode criar alarmes e timers, abrir o holograma e criar projetos 3D usando as funções. Se faltar o "
                           + "horário ou a duração, peça para repetir o pedido completo. Não faz "
@@ -962,8 +1108,7 @@ jobs:
                           .put("function_declarations", funcoes())))
                   .put("system_instruction", new JSONObject().put("parts",
                                   new JSONArray().put(new JSONObject().put("text", instrucao))))
-                          .put("contents", new JSONArray().put(new JSONObject().put("parts",
-                                  new JSONArray().put(new JSONObject().put("inline_data", dados)))));
+                          .put("contents", conversa(dados));
                   String[] modelos = MODELOS;
                   boolean forte = false;
                   byte[] envio = corpo.toString().getBytes(StandardCharsets.UTF_8);
@@ -1233,19 +1378,13 @@ jobs:
                   getSystemService(NotificationManager.class).notify(1, aviso(texto));
               }
 
-              @Override public void onPartialResult(String t) { conferir(t); }
-              @Override public void onResult(String t) { conferir(t); }
-              @Override public void onFinalResult(String t) { }
-              @Override public void onError(Exception e) { avisar("Erro: " + e.getMessage()); }
-              @Override public void onTimeout() { }
-
               @Override
               public void onDestroy() {
                   encerrado = true;
                   estado = "DESLIGADO";
                   ultron = false;
                   principal.removeCallbacksAndMessages(null);
-                  soltarMicrofone();
+                  escuta++;
                   if (voz != null) voz.shutdown();
                   if (trava != null && trava.isHeld()) trava.release();
                   super.onDestroy();
