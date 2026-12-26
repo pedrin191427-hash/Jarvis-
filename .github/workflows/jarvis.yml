@@ -46,7 +46,7 @@ jobs:
                   minSdk 30
                   targetSdk 34
                   versionCode((System.getenv('GITHUB_RUN_NUMBER') ?: '1') as int)
-                  versionName '18.0'
+                  versionName '19.0'
               }
           }
           dependencies {
@@ -1268,6 +1268,8 @@ jobs:
                           .put(funcao("volume", "Ajusta o volume de mídia em porcentagem.", "porcentagem", "INTEGER"))
                           .put(funcao("abrir_app", "Abre um aplicativo instalado.", "nome", "STRING"))
                           .put(funcao("guardar_fato", "Guarda algo que o usuário pediu para lembrar.", "fato", "STRING"))
+                          .put(funcao("tocar_musica", "Toca no Spotify uma música, artista ou playlist.", "busca", "STRING"))
+                          .put(funcao("controlar_musica", "Controla a música que está tocando. acao: pausar, continuar, proxima ou anterior.", "acao", "STRING"))
                           .put(funcao("esquecer_tudo", "Apaga o que foi pedido para lembrar.", "confirmar", "BOOLEAN"))
                           .put(funcao("comando_holograma", "Controla o holograma aberto. acao: explodir, montar, proximo, virar (câmera), nomes, foto ou fechar.", "acao", "STRING"));
               }
@@ -1424,6 +1426,38 @@ jobs:
                   }
               }
 
+              private String tocarMusica(String busca) {
+                  if (!Settings.canDrawOverlays(this)
+                          || getSystemService(android.app.KeyguardManager.class).isKeyguardLocked())
+                      return "Para escolher a música preciso do celular desbloqueado, senhor.";
+                  Intent i = new Intent(android.provider.MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH)
+                          .setPackage("com.spotify.music")
+                          .putExtra(android.app.SearchManager.QUERY, busca)
+                          .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                  try {
+                      startActivity(i);
+                  } catch (Exception e) {
+                      return "Não consegui abrir o Spotify, senhor.";
+                  }
+                  return "Procurando " + busca + " no Spotify, senhor.";
+              }
+
+              /** Usa os mesmos comandos dos botões de um fone de ouvido. */
+              private String controlarMusica(String acao) {
+                  int tecla;
+                  switch (acao) {
+                      case "pausar": tecla = android.view.KeyEvent.KEYCODE_MEDIA_PAUSE; break;
+                      case "continuar": tecla = android.view.KeyEvent.KEYCODE_MEDIA_PLAY; break;
+                      case "proxima": tecla = android.view.KeyEvent.KEYCODE_MEDIA_NEXT; break;
+                      case "anterior": tecla = android.view.KeyEvent.KEYCODE_MEDIA_PREVIOUS; break;
+                      default: return "Não entendi o comando da música, senhor.";
+                  }
+                  AudioManager som = getSystemService(AudioManager.class);
+                  som.dispatchMediaKeyEvent(new android.view.KeyEvent(android.view.KeyEvent.ACTION_DOWN, tecla));
+                  som.dispatchMediaKeyEvent(new android.view.KeyEvent(android.view.KeyEvent.ACTION_UP, tecla));
+                  return "Feito, senhor.";
+              }
+
               private String abrirApp(String nome) {
                   if (!Settings.canDrawOverlays(this)
                           || getSystemService(android.app.KeyguardManager.class).isKeyguardLocked())
@@ -1455,6 +1489,10 @@ jobs:
                       case "comando_holograma":
                           return HoloActivity.comando(a.getString("acao"))
                                   ? "Feito, senhor." : "O holograma não está aberto, senhor.";
+                      case "tocar_musica":
+                          return tocarMusica(a.getString("busca"));
+                      case "controlar_musica":
+                          return controlarMusica(a.getString("acao"));
                       case "previsao_tempo":
                           return clima(a.getString("cidade"));
                       case "pesquisar":
