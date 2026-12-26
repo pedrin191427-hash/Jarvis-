@@ -1,0 +1,268 @@
+name: Montar Jarvis
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Criar o projeto
+        run: |
+          mkdir -p app/src/main/java/com/meu/jarvis app/src/main/assets
+
+          cat > settings.gradle <<'EOF'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          rootProject.name = "Jarvis"
+          include ':app'
+          EOF
+
+          cat > build.gradle <<'EOF'
+          plugins { id 'com.android.application' version '8.7.3' apply false }
+          EOF
+
+          cat > app/build.gradle <<'EOF'
+          plugins { id 'com.android.application' }
+          android {
+              namespace 'com.meu.jarvis'
+              compileSdk 35
+              defaultConfig {
+                  applicationId 'com.meu.jarvis'
+                  minSdk 30
+                  targetSdk 34
+                  versionCode 1
+                  versionName '1.0'
+              }
+          }
+          dependencies {
+              implementation 'net.java.dev.jna:jna:5.13.0@aar'
+              implementation 'com.alphacephei:vosk-android:0.3.47@aar'
+          }
+          EOF
+
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.RECORD_AUDIO"/>
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE"/>
+              <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+              <uses-permission android:name="android.permission.WAKE_LOCK"/>
+              <queries>
+                  <intent><action android:name="android.intent.action.TTS_SERVICE"/></intent>
+              </queries>
+              <application android:label="Jarvis" android:theme="@android:style/Theme.DeviceDefault">
+                  <activity android:name=".MainActivity" android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN"/>
+                          <category android:name="android.intent.category.LAUNCHER"/>
+                      </intent-filter>
+                  </activity>
+                  <service android:name=".JarvisService" android:exported="false"
+                      android:foregroundServiceType="microphone"/>
+              </application>
+          </manifest>
+          EOF
+
+          cat > app/src/main/java/com/meu/jarvis/MainActivity.java <<'EOF'
+          package com.meu.jarvis;
+
+          import android.Manifest;
+          import android.app.Activity;
+          import android.content.Intent;
+          import android.content.pm.PackageManager;
+          import android.os.Bundle;
+          import android.view.Gravity;
+          import android.widget.Button;
+          import android.widget.LinearLayout;
+          import android.widget.TextView;
+
+          public class MainActivity extends Activity {
+              private TextView status;
+
+              @Override
+              protected void onCreate(Bundle state) {
+                  super.onCreate(state);
+                  LinearLayout tela = new LinearLayout(this);
+                  tela.setOrientation(LinearLayout.VERTICAL);
+                  tela.setGravity(Gravity.CENTER);
+                  tela.setPadding(48, 48, 48, 48);
+
+                  status = new TextView(this);
+                  status.setText("Toque em Ligar e depois diga: Jarvis");
+                  status.setTextSize(20);
+                  status.setGravity(Gravity.CENTER);
+
+                  Button ligar = new Button(this);
+                  ligar.setText("Ligar Jarvis");
+                  ligar.setOnClickListener(v -> ligar());
+
+                  Button desligar = new Button(this);
+                  desligar.setText("Desligar");
+                  desligar.setOnClickListener(v -> {
+                      stopService(new Intent(this, JarvisService.class));
+                      status.setText("Jarvis desligado");
+                  });
+
+                  tela.addView(status);
+                  tela.addView(ligar);
+                  tela.addView(desligar);
+                  setContentView(tela);
+              }
+
+              private void ligar() {
+                  if (checkSelfPermission(Manifest.permission.RECORD_AUDIO)
+                          != PackageManager.PERMISSION_GRANTED) {
+                      requestPermissions(new String[]{
+                              Manifest.permission.RECORD_AUDIO,
+                              "android.permission.POST_NOTIFICATIONS"}, 1);
+                      return;
+                  }
+                  startForegroundService(new Intent(this, JarvisService.class));
+                  status.setText("Jarvis ligado. Espere a notificação dizer que está ouvindo.");
+              }
+
+              @Override
+              public void onRequestPermissionsResult(int code, String[] perms, int[] results) {
+                  if (checkSelfPermission(Manifest.permission.RECORD_AUDIO)
+                          == PackageManager.PERMISSION_GRANTED) {
+                      ligar();
+                  } else {
+                      status.setText("Preciso da permissão do microfone.");
+                  }
+              }
+          }
+          EOF
+
+          cat > app/src/main/java/com/meu/jarvis/JarvisService.java <<'EOF'
+          package com.meu.jarvis;
+
+          import android.app.Notification;
+          import android.app.NotificationChannel;
+          import android.app.NotificationManager;
+          import android.app.Service;
+          import android.content.Intent;
+          import android.content.pm.ServiceInfo;
+          import android.os.IBinder;
+          import android.os.PowerManager;
+          import android.os.SystemClock;
+          import android.speech.tts.TextToSpeech;
+
+          import org.vosk.Model;
+          import org.vosk.Recognizer;
+          import org.vosk.android.RecognitionListener;
+          import org.vosk.android.SpeechService;
+          import org.vosk.android.StorageService;
+
+          import java.util.Locale;
+
+          public class JarvisService extends Service implements RecognitionListener {
+              private SpeechService ouvinte;
+              private TextToSpeech voz;
+              private PowerManager.WakeLock trava;
+              private long ultimaResposta;
+              private boolean iniciado;
+              private boolean encerrado;
+
+              @Override
+              public int onStartCommand(Intent intent, int flags, int id) {
+                  if (iniciado) return START_NOT_STICKY;
+                  iniciado = true;
+
+                  NotificationManager nm = getSystemService(NotificationManager.class);
+                  nm.createNotificationChannel(new NotificationChannel(
+                          "jarvis", "Jarvis", NotificationManager.IMPORTANCE_LOW));
+                  startForeground(1, aviso("Carregando..."),
+                          ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE);
+
+                  trava = getSystemService(PowerManager.class)
+                          .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "jarvis:ouvindo");
+                  trava.acquire();
+
+                  voz = new TextToSpeech(this, s -> {
+                      if (s == TextToSpeech.SUCCESS) voz.setLanguage(new Locale("pt", "BR"));
+                  });
+
+                  StorageService.unpack(this, "model-en-us", "model",
+                          this::ouvir,
+                          e -> avisar("Erro no modelo de voz: " + e.getMessage()));
+                  return START_NOT_STICKY;
+              }
+
+              private void ouvir(Model modelo) {
+                  if (encerrado) return;
+                  try {
+                      Recognizer r = new Recognizer(modelo, 16000f, "[\"jarvis\", \"[unk]\"]");
+                      ouvinte = new SpeechService(r, 16000f);
+                      ouvinte.startListening(this);
+                      avisar("Ouvindo. Diga: Jarvis");
+                  } catch (Exception e) {
+                      avisar("Erro no microfone: " + e.getMessage());
+                  }
+              }
+
+              private Notification aviso(String texto) {
+                  return new Notification.Builder(this, "jarvis")
+                          .setContentTitle("Jarvis")
+                          .setContentText(texto)
+                          .setSmallIcon(android.R.drawable.ic_btn_speak_now)
+                          .setOngoing(true)
+                          .build();
+              }
+
+              private void avisar(String texto) {
+                  getSystemService(NotificationManager.class).notify(1, aviso(texto));
+              }
+
+              private void conferir(String texto) {
+                  long agora = SystemClock.elapsedRealtime();
+                  if (texto.contains("jarvis") && agora - ultimaResposta > 3000) {
+                      ultimaResposta = agora;
+                      voz.speak("Pois não?", TextToSpeech.QUEUE_FLUSH, null, "oi");
+                      ouvinte.reset();
+                  }
+              }
+
+              @Override public void onPartialResult(String t) { conferir(t); }
+              @Override public void onResult(String t) { conferir(t); }
+              @Override public void onFinalResult(String t) { }
+              @Override public void onError(Exception e) { avisar("Erro: " + e.getMessage()); }
+              @Override public void onTimeout() { }
+
+              @Override
+              public void onDestroy() {
+                  encerrado = true;
+                  if (ouvinte != null) { ouvinte.stop(); ouvinte.shutdown(); }
+                  if (voz != null) voz.shutdown();
+                  if (trava != null && trava.isHeld()) trava.release();
+                  super.onDestroy();
+              }
+
+              @Override
+              public IBinder onBind(Intent intent) { return null; }
+          }
+          EOF
+
+      - name: Baixar o modelo de voz
+        run: |
+          curl -fL -o m.zip https://alphacephei.com/vosk/models/vosk-model-small-en-us-0.15.zip
+          unzip -q m.zip
+          mv vosk-model-small-en-us-0.15 app/src/main/assets/model-en-us
+          date +%s > app/src/main/assets/model-en-us/uuid
+      - name: Montar o APK
+        run: gradle assembleDebug
+      - name: Publicar o APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp app/build/outputs/apk/debug/app-debug.apk Jarvis.apk
+          gh release create "v${{ github.run_number }}" Jarvis.apk --repo "$GITHUB_REPOSITORY" --title "Jarvis ${{ github.run_number }}" --notes "Baixe o Jarvis.apk"
