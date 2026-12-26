@@ -46,7 +46,7 @@ jobs:
                   minSdk 30
                   targetSdk 34
                   versionCode((System.getenv('GITHUB_RUN_NUMBER') ?: '1') as int)
-                  versionName '13.0'
+                  versionName '14.0'
               }
           }
           dependencies {
@@ -1069,9 +1069,11 @@ jobs:
                   principal.post(() -> avisar("Criando o projeto..."));
                   String instrucao = "Você modela objetos em 3D com formas simples. Responda só com JSON: "
                           + "{\"titulo\": texto curto, \"resumo\": até 2 frases, \"pecas\": [{\"nome\": texto, "
-                          + "\"tipo\": \"esfera\"|\"caixa\"|\"cilindro\"|\"cone\"|\"toro\", \"pos\": [x,y,z] do centro, "
+                          + "\"tipo\": \"esfera\"|\"caixa\"|\"cilindro\"|\"cone\"|\"capsula\"|\"toro\", \"cor\": \"#rrggbb\", \"pos\": [x,y,z] do centro, "
                           + "\"tam\": [largura,altura,profundidade], \"rot\": [graus em x,y,z]}]}. "
-                          + "Y aponta para cima e Z para a frente. Use de 12 a 35 peças, bem encaixadas e "
+                          + "Y aponta para cima e Z para a frente. Use de 35 a 70 peças, com detalhes "
+                          + "(por exemplo olhos, focinho, dedos, janelas, parafusos), cores reais, "
+                          + "nome específico em cada peça, peças que se tocam sem buracos e "
                           + "proporcionais, para o objeto ser reconhecível. Cilindro e cone têm o eixo em Y; "
                           + "o toro fica deitado no plano XZ. Textos em português.";
                   JSONObject corpo = new JSONObject()
@@ -1080,7 +1082,8 @@ jobs:
                           .put("contents", new JSONArray().put(new JSONObject().put("parts",
                                   new JSONArray().put(new JSONObject().put("text", pedido)))))
                           .put("generationConfig", new JSONObject()
-                                  .put("responseMimeType", "application/json"));
+                                  .put("responseMimeType", "application/json")
+                          .put("thinkingConfig", new JSONObject().put("thinkingLevel", "medium")));
                   byte[] envio = corpo.toString().getBytes(StandardCharsets.UTF_8);
                   String[] modelos = {"gemini-3.8-flash", MODELOS[0]};
                   SharedPreferences dados = getSharedPreferences("jarvis", MODE_PRIVATE);
@@ -1091,7 +1094,7 @@ jobs:
                               + modelos[m] + ":generateContent").openConnection();
                       try {
                           c.setConnectTimeout(15000);
-                          c.setReadTimeout(90000);
+                          c.setReadTimeout(150000);
                           c.setRequestMethod("POST");
                           c.setRequestProperty("Content-Type", "application/json");
                           c.setRequestProperty("x-goog-api-key", dados.getString("chave", ""));
