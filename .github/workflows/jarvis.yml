@@ -46,7 +46,7 @@ jobs:
                   minSdk 30
                   targetSdk 34
                   versionCode((System.getenv('GITHUB_RUN_NUMBER') ?: '1') as int)
-                  versionName '11.0'
+                  versionName '12.0'
               }
           }
           dependencies {
@@ -1013,7 +1013,7 @@ jobs:
                                   .put("required", new JSONArray().put("ativar")));
                   JSONObject holograma = new JSONObject()
                           .put("name", "abrir_holograma")
-                          .put("description", "Abre o holograma 3D controlado pelas mãos usando a câmera.");
+                          .put("description", "Abre o holograma 3D. Use para 'modo holograma', 'holograma' ou 'abrir holograma'.");
                   return new JSONArray().put(alarme).put(timer).put(modo).put(holograma);
               }
 
@@ -1028,8 +1028,9 @@ jobs:
                               || getSystemService(android.app.KeyguardManager.class).isKeyguardLocked())
                           return "Desbloqueie o celular e toque em Holograma no aplicativo, senhor.";
                       startActivity(new Intent(this, HoloActivity.class)
-                              .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
-                      return "Abrindo o holograma, senhor.";
+                              .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
+                                  | Intent.FLAG_ACTIVITY_SINGLE_TOP));
+                      return "Modo holograma ativado, senhor.";
                   }
                   if (!Settings.canDrawOverlays(this))
                       return "Abra o aplicativo e toque em Permitir alarmes, senhor.";

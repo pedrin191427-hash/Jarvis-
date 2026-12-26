@@ -57,10 +57,12 @@ const modelos = [
 ];
 
 let atual = 0, rx = -0.5, ry = 0, escala = 1, px = 0, py = 0, vx = 0, vy = 0;
-let maos = [], antes = null, solto = true;
+let maos = [], antes = null;
+const alvo = {rx, ry, escala, px, py};
+let tempoAntes = performance.now();
 
 function proximo() { atual = (atual + 1) % modelos.length; }
-function centrar() { rx = -0.5; ry = 0; escala = 1; px = 0; py = 0; vx = vy = 0; }
+function centrar() { alvo.rx = -0.5; alvo.ry = 0; alvo.escala = 1; alvo.px = 0; alvo.py = 0; vx = vy = 0; }
 document.getElementById('prox').onclick = proximo;
 document.getElementById('zerar').onclick = centrar;
 
@@ -70,8 +72,8 @@ tela.onpointerdown = e => dedo = [e.clientX, e.clientY];
 tela.onpointerup = tela.onpointercancel = () => dedo = null;
 tela.onpointermove = e => {
   if (!dedo) return;
-  ry += (e.clientX - dedo[0]) * .01;
-  rx += (e.clientY - dedo[1]) * .01;
+  alvo.ry += (e.clientX - dedo[0]) * .01;
+  alvo.rx += (e.clientY - dedo[1]) * .01;
   dedo = [e.clientX, e.clientY];
 };
 
@@ -80,7 +82,7 @@ let lado = 'user';
 async function camera() {
   if (video.srcObject) video.srcObject.getTracks().forEach(t => t.stop());
   video.srcObject = await navigator.mediaDevices.getUserMedia(
-    {video: {facingMode: lado, width: {ideal: 640}, height: {ideal: 480}}, audio: false});
+    {video: {facingMode: lado, width: {ideal: 480}, height: {ideal: 360}, frameRate: {ideal: 30}}, audio: false});
   video.style.transform = lado === 'user' ? 'scaleX(-1)' : 'none';
   await video.play();
 }
@@ -103,11 +105,14 @@ function lerMaos() {
   if (!detector || video.readyState < 2 || video.currentTime === ultimoQuadro) return;
   ultimoQuadro = video.currentTime;
   const r = detector.detectForVideo(video, performance.now());
-  const pincasAntes = maos.filter(m => m.pinca);
+  const velhas = maos;
   maos = r.landmarks.map(l => {
     const pts = l.map(naTela);
     const palma = dist(pts[0], pts[9]);
-    return {pts, pinca: dist(pts[4], pts[8]) < palma * .4,
+    const velha = velhas.find(v => dist(v.pts[0], pts[0]) < palma);
+    // com folga para a pinça não ficar soltando
+    return {pts, ver: velha ? velha.ver : pts.map(p => p.slice()),
+            pinca: dist(pts[4], pts[8]) < palma * (velha && velha.pinca ? .55 : .4),
             meio: [(pts[4][0] + pts[8][0]) / 2, (pts[4][1] + pts[8][1]) / 2]};
   });
   const pincas = maos.filter(m => m.pinca);
@@ -116,9 +121,9 @@ function lerMaos() {
     const d = dist(a.meio, b.meio);
     const c = [(a.meio[0] + b.meio[0]) / 2, (a.meio[1] + b.meio[1]) / 2];
     if (antes && antes.tipo === 2) {
-      escala = Math.min(3, Math.max(.3, escala * d / antes.d));
-      px += c[0] - antes.c[0];
-      py += c[1] - antes.c[1];
+      alvo.escala = Math.min(3, Math.max(.3, alvo.escala * d / antes.d));
+      alvo.px += c[0] - antes.c[0];
+      alvo.py += c[1] - antes.c[1];
     }
     antes = {tipo: 2, d, c};
     vx = vy = 0;
@@ -127,8 +132,8 @@ function lerMaos() {
     if (antes && antes.tipo === 1 && dist(c, antes.c) < tela.width * .25) {
       vy = (c[0] - antes.c[0]) * .012;
       vx = (c[1] - antes.c[1]) * .012;
-      ry += vy;
-      rx += vx;
+      alvo.ry += vy;
+      alvo.rx += vx;
     }
     antes = {tipo: 1, c};
   } else antes = null;
@@ -138,9 +143,22 @@ function lerMaos() {
 function desenhar() {
   const W = innerWidth, H = innerHeight;
   if (tela.width !== W || tela.height !== H) { tela.width = W; tela.height = H; }
-  try { lerMaos(); } catch (e) { aviso.textContent = 'Erro nas mãos: ' + e.message; }
   g.clearRect(0, 0, W, H);
-  if (!antes && !dedo) { ry += .006 + vy; rx += vx; vx *= .93; vy *= .93; }
+  const agora = performance.now();
+  const q = Math.min(3, (agora - tempoAntes) / 16.7);
+  tempoAntes = agora;
+  if (!antes && !dedo) {
+    alvo.ry += (.006 + vy * .3) * q;
+    alvo.rx += vx * .3 * q;
+    vx *= Math.pow(.95, q); vy *= Math.pow(.95, q);
+  }
+  const s = 1 - Math.pow(.78, q);
+  rx += (alvo.rx - rx) * s; ry += (alvo.ry - ry) * s;
+  escala += (alvo.escala - escala) * s;
+  px += (alvo.px - px) * s; py += (alvo.py - py) * s;
+  for (const m of maos) m.ver.forEach((v, i) => {
+    v[0] += (m.pts[i][0] - v[0]) * .4; v[1] += (m.pts[i][1] - v[1]) * .4;
+  });
 
   const base = Math.min(W, H) * .32 * escala;
   const cx = W / 2 + px, cy = H / 2 + py;
@@ -160,7 +178,7 @@ function desenhar() {
 
   for (const m of maos) {
     g.fillStyle = m.pinca ? '#ffd24f' : '#4fe3ff';
-    for (const [x, y] of m.pts) { g.beginPath(); g.arc(x, y, 3, 0, T); g.fill(); }
+    for (const [x, y] of m.ver) { g.beginPath(); g.arc(x, y, 3, 0, T); g.fill(); }
     if (m.pinca) { g.strokeStyle = '#ffd24f'; g.lineWidth = 3; g.beginPath(); g.arc(m.meio[0], m.meio[1], 18, 0, T); g.stroke(); }
   }
   g.globalCompositeOperation = 'source-over';
@@ -170,6 +188,12 @@ function desenhar() {
 }
 desenhar();
 
+function acompanhar() {
+  const inicio = performance.now();
+  try { lerMaos(); } catch (e) { aviso.textContent = 'Erro nas mãos: ' + e.message; }
+  setTimeout(acompanhar, Math.max(15, 50 - (performance.now() - inicio)));
+}
+
 async function iniciar() {
   try { await camera(); }
   catch (e) { aviso.textContent = 'Não consegui abrir a câmera: ' + e.message; return; }
@@ -178,9 +202,11 @@ async function iniciar() {
     const base = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14';
     const {FilesetResolver, HandLandmarker} = await import(base + '/vision_bundle.mjs');
     const arquivos = await FilesetResolver.forVisionTasks(base + '/wasm');
-    detector = await HandLandmarker.createFromOptions(arquivos, {
-      baseOptions: {modelAssetPath: 'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task'},
+    const criar = delegate => HandLandmarker.createFromOptions(arquivos, {
+      baseOptions: {delegate, modelAssetPath: 'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task'},
       runningMode: 'VIDEO', numHands: 2});
+    try { detector = await criar('GPU'); } catch (e) { detector = await criar('CPU'); }
+    acompanhar();
     aviso.textContent = 'Junte polegar e indicador: 1 mão gira, 2 mãos aumentam e movem';
   } catch (e) { aviso.textContent = 'Sem rastreio de mãos (confira a internet). Use o dedo na tela.'; }
 }
