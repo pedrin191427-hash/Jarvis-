@@ -46,7 +46,7 @@ jobs:
                   minSdk 30
                   targetSdk 34
                   versionCode((System.getenv('GITHUB_RUN_NUMBER') ?: '1') as int)
-                  versionName '8.0'
+                  versionName '9.0'
               }
           }
           dependencies {
@@ -598,7 +598,7 @@ jobs:
                   if (encerrado) return;
                   ocupado = false;
                   try {
-                      reconhecedor = new Recognizer(modelo, TAXA, "[\"jarvis\", \"[unk]\"]");
+                      reconhecedor = new Recognizer(modelo, TAXA, "[\"jarvis\", \"ultron\", \"ultra on\", \"ultra\", \"[unk]\"]");
                       ouvinte = new SpeechService(reconhecedor, TAXA);
                       ouvinte.startListening(this);
                       estado = "OUVINDO";
@@ -636,10 +636,18 @@ jobs:
               }
 
               private void conferir(String texto) {
-                  if (ocupado || !texto.contains("jarvis")) return;
+                  boolean chamouUltron = texto.contains("ultr");
+                  if (ocupado || !(chamouUltron || texto.contains("jarvis"))) return;
                   ocupado = true;
                   soltarMicrofone();
-                  falar("Sim?", this::escutarPergunta);
+                  if (chamouUltron && !ultron) {
+                      new Thread(() -> {
+                          mudarModo(true);
+                          principal.post(() -> falar("Modo Ultron ativado.", this::escutarPergunta));
+                      }).start();
+                  } else {
+                      falar("Sim?", this::escutarPergunta);
+                  }
               }
 
               private void escutarPergunta() {
