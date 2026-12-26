@@ -46,7 +46,7 @@ jobs:
                   minSdk 30
                   targetSdk 34
                   versionCode((System.getenv('GITHUB_RUN_NUMBER') ?: '1') as int)
-                  versionName '4.0'
+                  versionName '5.0'
               }
           }
           dependencies {
@@ -63,6 +63,8 @@ jobs:
               <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
               <uses-permission android:name="android.permission.WAKE_LOCK"/>
               <uses-permission android:name="android.permission.INTERNET"/>
+              <uses-permission android:name="com.android.alarm.permission.SET_ALARM"/>
+              <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW"/>
               <queries>
                   <intent><action android:name="android.intent.action.TTS_SERVICE"/></intent>
               </queries>
@@ -180,6 +182,8 @@ jobs:
           import android.content.SharedPreferences;
           import android.content.pm.PackageManager;
           import android.graphics.drawable.GradientDrawable;
+          import android.net.Uri;
+          import android.provider.Settings;
           import android.os.Bundle;
           import android.view.View;
           import android.text.InputType;
@@ -284,6 +288,13 @@ jobs:
                   tela.addView(ligar);
                   tela.addView(desligar);
                   tela.addView(trocar);
+                  if (!Settings.canDrawOverlays(this)) {
+                      Button permitir = botao("PERMITIR ALARMES", 0x00000000, 0xFF4FE3FF);
+                      permitir.setOnClickListener(v -> startActivity(new Intent(
+                              Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                              Uri.parse("package:" + getPackageName()))));
+                      tela.addView(permitir);
+                  }
                   setContentView(tela);
               }
 
@@ -327,6 +338,8 @@ jobs:
           import android.os.IBinder;
           import android.os.Looper;
           import android.os.PowerManager;
+          import android.provider.AlarmClock;
+          import android.provider.Settings;
           import android.speech.tts.TextToSpeech;
           import android.speech.tts.UtteranceProgressListener;
           import android.util.Base64;
@@ -549,8 +562,9 @@ jobs:
                   String instrucao = "Você é o Jarvis, um assistente de voz. O áudio é o pedido "
                           + "do usuário. Responda em português do Brasil, em no máximo duas frases curtas, "
                           + "sem markdown, listas ou emojis. Chame o usuário de senhor. Agora é "
-                          + agora + ". Você só conversa: não controla o celular nem pesquisa na "
-                          + "internet. Se pedirem isso, diga que ainda não consegue.";
+                          + agora + ". Você pode criar alarmes e timers usando as funções. Se faltar o "
+                          + "horário ou a duração, peça para repetir o pedido completo. Não faz "
+                          + "outras ações no celular nem pesquisa na internet.";
 
                   JSONObject dados = new JSONObject()
                           .put("mime_type", "audio/wav")
@@ -558,6 +572,8 @@ jobs:
                   JSONObject corpo = new JSONObject()
                           .put("generationConfig", new JSONObject().put("thinkingConfig",
                           new JSONObject().put("thinkingLevel", "minimal")))
+                  .put("tools", new JSONArray().put(new JSONObject()
+                          .put("function_declarations", funcoes())))
                   .put("system_instruction", new JSONObject().put("parts",
                                   new JSONArray().put(new JSONObject().put("text", instrucao))))
                           .put("contents", new JSONArray().put(new JSONObject().put("parts",
@@ -595,10 +611,17 @@ jobs:
                                   .getJSONArray("candidates").getJSONObject(0)
                                   .getJSONObject("content").getJSONArray("parts");
                           StringBuilder texto = new StringBuilder();
+                          StringBuilder feito = new StringBuilder();
                           for (int i = 0; i < partes.length(); i++) {
                               JSONObject p = partes.getJSONObject(i);
-                              if (!p.optBoolean("thought")) texto.append(p.optString("text"));
+                    JSONObject acao = p.optJSONObject("functionCall");
+                    if (acao != null) {
+                        feito.append(executar(acao)).append(' ');
+                        continue;
+                    }
+                    if (!p.optBoolean("thought")) texto.append(p.optString("text"));
                           }
+                          if (feito.length() > 0) return feito.toString();
                           return texto.length() > 0 ? texto.toString() : "Não entendi, senhor.";
                       } finally {
                           c.disconnect();
@@ -606,6 +629,58 @@ jobs:
                   }
               }
 
+              private JSONArray funcoes() throws Exception {
+                  JSONObject inteiro = new JSONObject().put("type", "INTEGER");
+                  JSONObject alarme = new JSONObject()
+                          .put("name", "criar_alarme")
+                          .put("description", "Cria um alarme no relógio do celular (formato 24h).")
+                          .put("parameters", new JSONObject().put("type", "OBJECT")
+                                  .put("properties", new JSONObject()
+                                          .put("hora", inteiro).put("minuto", inteiro))
+                                  .put("required", new JSONArray().put("hora").put("minuto")));
+                  JSONObject timer = new JSONObject()
+                          .put("name", "criar_timer")
+                          .put("description", "Inicia um timer (contagem regressiva).")
+                          .put("parameters", new JSONObject().put("type", "OBJECT")
+                                  .put("properties", new JSONObject().put("segundos", inteiro))
+                                  .put("required", new JSONArray().put("segundos")));
+                  return new JSONArray().put(alarme).put(timer);
+              }
+
+              private String executar(JSONObject acao) throws Exception {
+                  if (!Settings.canDrawOverlays(this))
+                      return "Abra o aplicativo e toque em Permitir alarmes, senhor.";
+                  JSONObject a = acao.getJSONObject("args");
+                  Intent i;
+                  String confirmacao;
+                  if (acao.getString("name").equals("criar_alarme")) {
+                      int hora = a.getInt("hora"), minuto = a.getInt("minuto");
+                      if (hora < 0 || hora > 23 || minuto < 0 || minuto > 59)
+                          return "Não entendi o horário, senhor.";
+                      i = new Intent(AlarmClock.ACTION_SET_ALARM)
+                              .putExtra(AlarmClock.EXTRA_HOUR, hora)
+                              .putExtra(AlarmClock.EXTRA_MINUTES, minuto);
+                      confirmacao = String.format(Locale.US,
+                              "Pedi o alarme para as %02d:%02d, senhor.", hora, minuto);
+                  } else if (acao.getString("name").equals("criar_timer")) {
+                      int segundos = a.getInt("segundos");
+                      if (segundos < 1 || segundos > 86400)
+                          return "Não entendi a duração, senhor.";
+                      i = new Intent(AlarmClock.ACTION_SET_TIMER)
+                              .putExtra(AlarmClock.EXTRA_LENGTH, segundos);
+                      confirmacao = "Pedi o timer, senhor.";
+                  } else {
+                      return "Ainda não sei fazer isso, senhor.";
+                  }
+                  i.putExtra(AlarmClock.EXTRA_SKIP_UI, true)
+                          .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                  try {
+                      startActivity(i);
+                  } catch (Exception e) {
+                      return "Não consegui abrir o relógio, senhor.";
+                  }
+                  return confirmacao;
+              }
               private Notification aviso(String texto) {
                   return new Notification.Builder(this, "jarvis")
                           .setContentTitle("Jarvis")
