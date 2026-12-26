@@ -9,6 +9,10 @@ jobs:
   apk:
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/cache@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: jarvis-keystore-v1
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -40,8 +44,8 @@ jobs:
                   applicationId 'com.meu.jarvis'
                   minSdk 30
                   targetSdk 34
-                  versionCode 1
-                  versionName '1.0'
+                  versionCode((System.getenv('GITHUB_RUN_NUMBER') ?: '1') as int)
+                  versionName '2.0'
               }
           }
           dependencies {
@@ -57,10 +61,11 @@ jobs:
               <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE"/>
               <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
               <uses-permission android:name="android.permission.WAKE_LOCK"/>
+              <uses-permission android:name="android.permission.INTERNET"/>
               <queries>
                   <intent><action android:name="android.intent.action.TTS_SERVICE"/></intent>
               </queries>
-              <application android:label="Jarvis" android:theme="@android:style/Theme.DeviceDefault">
+              <application android:label="Jarvis" android:allowBackup="false" android:theme="@android:style/Theme.DeviceDefault">
                   <activity android:name=".MainActivity" android:exported="true">
                       <intent-filter>
                           <action android:name="android.intent.action.MAIN"/>
@@ -79,10 +84,13 @@ jobs:
           import android.Manifest;
           import android.app.Activity;
           import android.content.Intent;
+          import android.content.SharedPreferences;
           import android.content.pm.PackageManager;
           import android.os.Bundle;
+          import android.text.InputType;
           import android.view.Gravity;
           import android.widget.Button;
+          import android.widget.EditText;
           import android.widget.LinearLayout;
           import android.widget.TextView;
 
@@ -92,15 +100,35 @@ jobs:
               @Override
               protected void onCreate(Bundle state) {
                   super.onCreate(state);
+                  SharedPreferences dados = getSharedPreferences("jarvis", MODE_PRIVATE);
+
                   LinearLayout tela = new LinearLayout(this);
                   tela.setOrientation(LinearLayout.VERTICAL);
                   tela.setGravity(Gravity.CENTER);
                   tela.setPadding(48, 48, 48, 48);
 
                   status = new TextView(this);
-                  status.setText("Toque em Ligar e depois diga: Jarvis");
+                  status.setText(dados.getString("chave", "").isEmpty()
+                          ? "Cole sua chave do Gemini e toque em Salvar"
+                          : "Chave salva. Toque em Ligar e diga: Jarvis");
                   status.setTextSize(20);
                   status.setGravity(Gravity.CENTER);
+
+                  EditText campo = new EditText(this);
+                  campo.setHint("Chave de API do Gemini");
+                  campo.setSingleLine(true);
+                  campo.setInputType(InputType.TYPE_CLASS_TEXT
+                          | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+
+                  Button salvar = new Button(this);
+                  salvar.setText("Salvar chave");
+                  salvar.setOnClickListener(v -> {
+                      String chave = campo.getText().toString().trim();
+                      if (chave.isEmpty()) return;
+                      dados.edit().putString("chave", chave).apply();
+                      campo.setText("");
+                      status.setText("Chave salva. Agora toque em Ligar.");
+                  });
 
                   Button ligar = new Button(this);
                   ligar.setText("Ligar Jarvis");
@@ -114,6 +142,8 @@ jobs:
                   });
 
                   tela.addView(status);
+                  tela.addView(campo);
+                  tela.addView(salvar);
                   tela.addView(ligar);
                   tela.addView(desligar);
                   setContentView(tela);
@@ -152,26 +182,55 @@ jobs:
           import android.app.Service;
           import android.content.Intent;
           import android.content.pm.ServiceInfo;
+          import android.media.AudioFormat;
+          import android.media.AudioRecord;
+          import android.media.MediaRecorder;
+          import android.os.Handler;
           import android.os.IBinder;
+          import android.os.Looper;
           import android.os.PowerManager;
-          import android.os.SystemClock;
           import android.speech.tts.TextToSpeech;
+          import android.speech.tts.UtteranceProgressListener;
+          import android.util.Base64;
 
+          import org.json.JSONArray;
+          import org.json.JSONObject;
           import org.vosk.Model;
           import org.vosk.Recognizer;
           import org.vosk.android.RecognitionListener;
           import org.vosk.android.SpeechService;
           import org.vosk.android.StorageService;
 
+          import java.io.ByteArrayOutputStream;
+          import java.io.InputStream;
+          import java.io.OutputStream;
+          import java.net.HttpURLConnection;
+          import java.net.URL;
+          import java.nio.ByteBuffer;
+          import java.nio.ByteOrder;
+          import java.nio.charset.StandardCharsets;
+          import java.text.SimpleDateFormat;
+          import java.util.Date;
           import java.util.Locale;
 
           public class JarvisService extends Service implements RecognitionListener {
+              private static final String[] MODELOS =
+                      {"gemini-3.5-flash-lite", "gemini-3.1-flash-lite"};
+              private static final int TAXA = 16000;
+
+              private final Handler principal = new Handler(Looper.getMainLooper());
+              private Model modelo;
+              private Recognizer reconhecedor;
               private SpeechService ouvinte;
               private TextToSpeech voz;
               private PowerManager.WakeLock trava;
-              private long ultimaResposta;
+              private boolean vozPronta;
               private boolean iniciado;
-              private boolean encerrado;
+              private volatile boolean encerrado;
+              private boolean ocupado;
+              private Runnable depoisDeFalar;
+              private String falaAtual;
+              private int contador;
 
               @Override
               public int onStartCommand(Intent intent, int flags, int id) {
@@ -189,24 +248,206 @@ jobs:
                   trava.acquire();
 
                   voz = new TextToSpeech(this, s -> {
-                      if (s == TextToSpeech.SUCCESS) voz.setLanguage(new Locale("pt", "BR"));
+                      if (s != TextToSpeech.SUCCESS) return;
+                      voz.setLanguage(new Locale("pt", "BR"));
+                      voz.setOnUtteranceProgressListener(new UtteranceProgressListener() {
+                          @Override public void onStart(String u) { }
+                          @Override public void onDone(String u) { principal.post(() -> terminou(u)); }
+                          @Override public void onError(String u) { principal.post(() -> terminou(u)); }
+                      });
+                      vozPronta = true;
                   });
 
                   StorageService.unpack(this, "model-en-us", "model",
-                          this::ouvir,
+                          m -> { modelo = m; ouvir(); },
                           e -> avisar("Erro no modelo de voz: " + e.getMessage()));
                   return START_NOT_STICKY;
               }
 
-              private void ouvir(Model modelo) {
+              private void ouvir() {
                   if (encerrado) return;
+                  ocupado = false;
                   try {
-                      Recognizer r = new Recognizer(modelo, 16000f, "[\"jarvis\", \"[unk]\"]");
-                      ouvinte = new SpeechService(r, 16000f);
+                      reconhecedor = new Recognizer(modelo, TAXA, "[\"jarvis\", \"[unk]\"]");
+                      ouvinte = new SpeechService(reconhecedor, TAXA);
                       ouvinte.startListening(this);
                       avisar("Ouvindo. Diga: Jarvis");
                   } catch (Exception e) {
                       avisar("Erro no microfone: " + e.getMessage());
+                  }
+              }
+
+              private void soltarMicrofone() {
+                  if (ouvinte != null) { ouvinte.stop(); ouvinte.shutdown(); ouvinte = null; }
+                  if (reconhecedor != null) { reconhecedor.close(); reconhecedor = null; }
+              }
+
+              private void falar(String texto, Runnable depois) {
+                  if (encerrado) return;
+                  depoisDeFalar = depois;
+                  falaAtual = "fala" + (++contador);
+                  if (!vozPronta || voz.speak(texto, TextToSpeech.QUEUE_FLUSH, null, falaAtual)
+                          != TextToSpeech.SUCCESS) {
+                      principal.post(() -> terminou(falaAtual));
+                  }
+              }
+
+              private void terminou(String id) {
+                  if (encerrado || depoisDeFalar == null || !id.equals(falaAtual)) return;
+                  Runnable r = depoisDeFalar;
+                  depoisDeFalar = null;
+                  r.run();
+              }
+
+              private void conferir(String texto) {
+                  if (ocupado || !texto.contains("jarvis")) return;
+                  ocupado = true;
+                  soltarMicrofone();
+                  falar("Pois não?", this::escutarPergunta);
+              }
+
+              private void escutarPergunta() {
+                  avisar("Pode falar...");
+                  String chave = getSharedPreferences("jarvis", MODE_PRIVATE)
+                          .getString("chave", "");
+                  if (chave.isEmpty()) {
+                      falar("Falta colocar a chave no aplicativo.", this::ouvir);
+                      return;
+                  }
+                  new Thread(() -> {
+                      String resposta;
+                      try {
+                          byte[] audio = gravar();
+                          if (audio == null) {
+                              principal.post(this::ouvir);
+                              return;
+                          }
+                          principal.post(() -> avisar("Pensando..."));
+                          resposta = perguntar(chave, audio);
+                      } catch (Exception e) {
+                          String erro = e.getMessage();
+                          principal.post(() -> avisar("Erro: " + erro));
+                          resposta = explicar(erro);
+                      }
+                      String fala = resposta;
+                      principal.post(() -> falar(fala, this::ouvir));
+                  }).start();
+              }
+
+              private String explicar(String erro) {
+                  if (erro != null && erro.startsWith("HTTP 429"))
+                      return "Chegamos no limite de uso. Tente mais tarde.";
+                  if (erro != null && (erro.startsWith("HTTP 400")
+                          || erro.startsWith("HTTP 401") || erro.startsWith("HTTP 403")))
+                      return "O Gemini recusou o pedido. Confira a sua chave.";
+                  return "Não consegui responder. Confira a internet.";
+              }
+
+              /** Grava até a pessoa parar de falar. Devolve null se ninguém falar. */
+              private byte[] gravar() throws Exception {
+                  int minimo = AudioRecord.getMinBufferSize(TAXA,
+                          AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT);
+                  AudioRecord microfone = new AudioRecord(
+                          MediaRecorder.AudioSource.VOICE_RECOGNITION, TAXA,
+                          AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT,
+                          Math.max(minimo, TAXA));
+                  ByteArrayOutputStream pcm = new ByteArrayOutputStream();
+                  boolean falou = false;
+                  try {
+                      microfone.startRecording();
+                      short[] pedaco = new short[TAXA / 10];
+                      double ruido = 1000;
+                      int total = 0, silencio = 0, voto = 0;
+                      while (!encerrado && total < 120) {
+                          int n = microfone.read(pedaco, 0, pedaco.length);
+                          if (n <= 0) throw new Exception("microfone indisponível");
+                          ByteBuffer b = ByteBuffer.allocate(n * 2).order(ByteOrder.LITTLE_ENDIAN);
+                          double soma = 0;
+                          for (int i = 0; i < n; i++) {
+                              b.putShort(pedaco[i]);
+                              soma += (double) pedaco[i] * pedaco[i];
+                          }
+                          pcm.write(b.array());
+                          total++;
+                          double volume = Math.sqrt(soma / n);
+                          ruido = Math.max(100, Math.min(ruido, volume));
+                          if (volume > Math.max(ruido * 3, 500)) {
+                              if (++voto >= 2) falou = true;
+                              silencio = 0;
+                          } else {
+                              voto = 0;
+                              silencio++;
+                          }
+                          if (falou && silencio >= 15) break;
+                          if (!falou && total >= 60) break;
+                      }
+                  } finally {
+                      microfone.release();
+                  }
+                  return falou && !encerrado ? wav(pcm.toByteArray()) : null;
+              }
+
+              private byte[] wav(byte[] pcm) {
+                  ByteBuffer b = ByteBuffer.allocate(44 + pcm.length).order(ByteOrder.LITTLE_ENDIAN);
+                  b.put("RIFF".getBytes()).putInt(36 + pcm.length).put("WAVEfmt ".getBytes());
+                  b.putInt(16).putShort((short) 1).putShort((short) 1).putInt(TAXA)
+                          .putInt(TAXA * 2).putShort((short) 2).putShort((short) 16);
+                  b.put("data".getBytes()).putInt(pcm.length).put(pcm);
+                  return b.array();
+              }
+
+              private String perguntar(String chave, byte[] audio) throws Exception {
+                  String agora = new SimpleDateFormat("EEEE, dd/MM/yyyy, HH:mm",
+                          new Locale("pt", "BR")).format(new Date());
+                  String instrucao = "Você é o Jarvis, um assistente de voz. O áudio é o pedido "
+                          + "do usuário. Responda em português do Brasil, em no máximo três frases, "
+                          + "sem markdown, listas ou emojis. Chame o usuário de senhor. Agora é "
+                          + agora + ". Você só conversa: não controla o celular nem pesquisa na "
+                          + "internet. Se pedirem isso, diga que ainda não consegue.";
+
+                  JSONObject dados = new JSONObject()
+                          .put("mime_type", "audio/wav")
+                          .put("data", Base64.encodeToString(audio, Base64.NO_WRAP));
+                  JSONObject corpo = new JSONObject()
+                          .put("system_instruction", new JSONObject().put("parts",
+                                  new JSONArray().put(new JSONObject().put("text", instrucao))))
+                          .put("contents", new JSONArray().put(new JSONObject().put("parts",
+                                  new JSONArray().put(new JSONObject().put("inline_data", dados)))));
+                  byte[] envio = corpo.toString().getBytes(StandardCharsets.UTF_8);
+
+                  for (int m = 0; ; m++) {
+                      HttpURLConnection c = (HttpURLConnection) new URL(
+                              "https://generativelanguage.googleapis.com/v1beta/models/"
+                              + MODELOS[m] + ":generateContent").openConnection();
+                      try {
+                          c.setConnectTimeout(15000);
+                          c.setReadTimeout(30000);
+                          c.setRequestMethod("POST");
+                          c.setRequestProperty("Content-Type", "application/json");
+                          c.setRequestProperty("x-goog-api-key", chave);
+                          c.setDoOutput(true);
+                          try (OutputStream saida = c.getOutputStream()) { saida.write(envio); }
+                          int codigo = c.getResponseCode();
+                          if (codigo == 404 && m + 1 < MODELOS.length) continue;
+                          if (codigo != 200) throw new Exception("HTTP " + codigo);
+
+                          ByteArrayOutputStream lido = new ByteArrayOutputStream();
+                          try (InputStream entrada = c.getInputStream()) {
+                              byte[] buf = new byte[4096];
+                              for (int n; (n = entrada.read(buf)) > 0; ) lido.write(buf, 0, n);
+                          }
+                          JSONArray partes = new JSONObject(lido.toString("UTF-8"))
+                                  .getJSONArray("candidates").getJSONObject(0)
+                                  .getJSONObject("content").getJSONArray("parts");
+                          StringBuilder texto = new StringBuilder();
+                          for (int i = 0; i < partes.length(); i++) {
+                              JSONObject p = partes.getJSONObject(i);
+                              if (!p.optBoolean("thought")) texto.append(p.optString("text"));
+                          }
+                          return texto.length() > 0 ? texto.toString() : "Não entendi, senhor.";
+                      } finally {
+                          c.disconnect();
+                      }
                   }
               }
 
@@ -220,16 +461,8 @@ jobs:
               }
 
               private void avisar(String texto) {
+                  if (encerrado) return;
                   getSystemService(NotificationManager.class).notify(1, aviso(texto));
-              }
-
-              private void conferir(String texto) {
-                  long agora = SystemClock.elapsedRealtime();
-                  if (texto.contains("jarvis") && agora - ultimaResposta > 3000) {
-                      ultimaResposta = agora;
-                      voz.speak("Pois não?", TextToSpeech.QUEUE_FLUSH, null, "oi");
-                      ouvinte.reset();
-                  }
               }
 
               @Override public void onPartialResult(String t) { conferir(t); }
@@ -241,7 +474,8 @@ jobs:
               @Override
               public void onDestroy() {
                   encerrado = true;
-                  if (ouvinte != null) { ouvinte.stop(); ouvinte.shutdown(); }
+                  principal.removeCallbacksAndMessages(null);
+                  soltarMicrofone();
                   if (voz != null) voz.shutdown();
                   if (trava != null && trava.isHeld()) trava.release();
                   super.onDestroy();
