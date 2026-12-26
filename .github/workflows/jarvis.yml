@@ -46,7 +46,7 @@ jobs:
                   minSdk 30
                   targetSdk 34
                   versionCode((System.getenv('GITHUB_RUN_NUMBER') ?: '1') as int)
-                  versionName '5.0'
+                  versionName '6.0'
               }
           }
           dependencies {
@@ -103,72 +103,121 @@ jobs:
           import android.content.Context;
           import android.graphics.Canvas;
           import android.graphics.Paint;
+          import android.graphics.RadialGradient;
           import android.graphics.RectF;
+          import android.graphics.Shader;
+          import android.graphics.Typeface;
           import android.os.SystemClock;
           import android.view.View;
 
-          /** Anéis animados que reagem ao que o Jarvis está fazendo. */
+          /** Núcleo holográfico que reage ao que o Jarvis está fazendo. */
           public class Painel extends View {
               private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
               private final RectF r = new RectF();
-              private float giro, pulso;
+              private float giro, pulso, cx, cy, u;
+              private int cor;
               private long antes = SystemClock.uptimeMillis();
 
               public Painel(Context c) { super(c); }
 
-              private void arco(Canvas c, float cx, float cy, float raio, float largura,
-                                int cor, float inicio, float tamanho) {
+              private int alfa(int a) { return (cor & 0x00FFFFFF) | (a << 24); }
+
+              private void arco(Canvas c, float raio, float largura, int a,
+                                float inicio, float tamanho) {
                   p.setStyle(Paint.Style.STROKE);
-                  p.setStrokeWidth(largura);
-                  p.setColor(cor);
-                  r.set(cx - raio, cy - raio, cx + raio, cy + raio);
+                  p.setStrokeWidth(largura * u);
+                  p.setColor(alfa(a));
+                  r.set(cx - raio * u, cy - raio * u, cx + raio * u, cy + raio * u);
                   c.drawArc(r, inicio, tamanho, false, p);
+              }
+
+              /** Arco com brilho em volta. */
+              private void neon(Canvas c, float raio, float largura,
+                                float inicio, float tamanho) {
+                  arco(c, raio, largura * 4, 18, inicio, tamanho);
+                  arco(c, raio, largura * 2, 50, inicio, tamanho);
+                  arco(c, raio, largura, 255, inicio, tamanho);
+              }
+
+              private void risco(Canvas c, double angulo, float de, float ate, int a) {
+                  float x = (float) Math.cos(angulo), y = (float) Math.sin(angulo);
+                  p.setStyle(Paint.Style.STROKE);
+                  p.setStrokeWidth(0.8f * u);
+                  p.setColor(alfa(a));
+                  c.drawLine(cx + x * de * u, cy + y * de * u,
+                          cx + x * ate * u, cy + y * ate * u, p);
               }
 
               @Override
               protected void onDraw(Canvas c) {
                   String estado = JarvisService.estado;
+                  boolean desligado = estado.equals("DESLIGADO");
                   long agora = SystemClock.uptimeMillis();
                   float passo = Math.min(50, agora - antes) / 1000f;
                   antes = agora;
-
-                  float velocidade = estado.equals("PENSANDO") ? 160
-                          : estado.equals("DESLIGADO") ? 6 : 30;
-                  giro = (giro + velocidade * passo) % 360;
+                  giro = (giro + passo * (estado.equals("PENSANDO") ? 170
+                          : desligado ? 5 : 28)) % 3600;
 
                   float alvo = 0;
                   if (estado.equals("ESCUTANDO")) alvo = JarvisService.nivel;
                   if (estado.equals("FALANDO"))
-                      alvo = (float) Math.abs(Math.sin(agora / 110.0)) * 0.8f;
+                      alvo = (float) Math.abs(Math.sin(agora / 110.0)
+                              * Math.cos(agora / 270.0));
                   pulso += (alvo - pulso) * 0.3f;
 
-                  int forte = estado.equals("DESLIGADO") ? 0xFF35607A : 0xFF4FE3FF;
-                  int fraco = (forte & 0x00FFFFFF) | 0x55000000;
-                  float cx = getWidth() / 2f, cy = getHeight() / 2f;
-                  float u = Math.min(getWidth(), getHeight()) / 200f;
+                  cor = desligado ? 0xFF3D6A85
+                          : estado.equals("PENSANDO") ? 0xFF8FA8FF
+                          : estado.equals("ESCUTANDO") ? 0xFF4FFFD2 : 0xFF4FE3FF;
+                  cx = getWidth() / 2f;
+                  cy = getHeight() / 2f;
+                  u = Math.min(getWidth(), getHeight()) / 208f;
 
-                  arco(c, cx, cy, 92 * u, u, fraco, 0, 360);
+                  p.setStyle(Paint.Style.FILL);
+                  p.setShader(new RadialGradient(cx, cy, 100 * u,
+                          new int[]{alfa(70), alfa(20), alfa(0)},
+                          null, Shader.TileMode.CLAMP));
+                  c.drawCircle(cx, cy, 100 * u, p);
+                  p.setShader(null);
+
+                  arco(c, 98, 0.6f, 90, 0, 360);
+                  neon(c, 98, 2.5f, giro, 70);
+                  neon(c, 98, 2.5f, giro + 180, 25);
+
+                  for (int i = 0; i < 120; i++) {
+                      double a = Math.toRadians(i * 3 - giro * 0.3);
+                      risco(c, a, i % 10 == 0 ? 85 : 89, 93, i % 10 == 0 ? 220 : 80);
+                  }
+
                   for (int i = 0; i < 3; i++)
-                      arco(c, cx, cy, 92 * u, 4 * u, forte, giro + i * 120, 38);
-                  arco(c, cx, cy, 80 * u, u, fraco, 0, 360);
-                  for (int i = 0; i < 48; i++)
-                      arco(c, cx, cy, 73 * u, 6 * u, fraco, -giro / 2 + i * 7.5f, 2.5f);
-                  for (int i = 0; i < 2; i++)
-                      arco(c, cx, cy, 63 * u, 2 * u, forte, -giro * 1.5f + i * 180, 110);
+                      neon(c, 79, 3, -giro * 1.4f + i * 120, 62);
+                  for (int i = 0; i < 16; i++)
+                      arco(c, 70, 7, i < 5 ? 190 : 40, giro * 0.6f + i * 7, 5);
+                  arco(c, 70, 0.6f, 90, giro * 0.6f + 120, 220);
 
-                  float miolo = (48 + 8 * pulso) * u;
-                  arco(c, cx, cy, miolo, 12 * u, (forte & 0x00FFFFFF) | 0x22000000, 0, 360);
-                  arco(c, cx, cy, miolo, 4 * u, forte, 0, 360);
+                  // barras de voz em círculo
+                  for (int i = 0; i < 72; i++) {
+                      double a = Math.toRadians(i * 5);
+                      float onda = (float) Math.abs(Math.sin(i * 0.7 + agora / 130.0));
+                      risco(c, a, 52, 54 + 11 * pulso * onda, 170);
+                  }
+
+                  float miolo = 43 + 4 * pulso
+                          + (desligado ? 0 : (float) Math.sin(agora / 600.0));
+                  neon(c, miolo, 2.5f, 0, 360);
+                  arco(c, miolo - 6, 0.6f, 120, -giro * 2, 280);
 
                   p.setStyle(Paint.Style.FILL);
                   p.setTextAlign(Paint.Align.CENTER);
-                  p.setColor(forte);
-                  p.setTextSize(13 * u);
-                  c.drawText("J.A.R.V.I.S", cx, cy + 2 * u, p);
-                  p.setTextSize(7 * u);
-                  c.drawText(estado, cx, cy + 16 * u, p);
+                  p.setTypeface(Typeface.MONOSPACE);
+                  p.setLetterSpacing(0.15f);
+                  p.setColor(0xFFFFFFFF);
+                  p.setTextSize(11 * u);
+                  c.drawText("J.A.R.V.I.S", cx, cy + u, p);
+                  p.setColor(cor);
+                  p.setTextSize(6 * u);
+                  c.drawText(estado, cx, cy + 14 * u, p);
 
-                  postInvalidateDelayed(estado.equals("DESLIGADO") ? 80 : 16);
+                  postInvalidateDelayed(desligado ? 80 : 16);
               }
           }
           EOF
@@ -182,6 +231,7 @@ jobs:
           import android.content.SharedPreferences;
           import android.content.pm.PackageManager;
           import android.graphics.drawable.GradientDrawable;
+          import android.graphics.Typeface;
           import android.net.Uri;
           import android.provider.Settings;
           import android.os.Bundle;
@@ -191,6 +241,7 @@ jobs:
           import android.widget.Button;
           import android.widget.EditText;
           import android.widget.LinearLayout;
+          import android.widget.TextClock;
           import android.widget.TextView;
 
           public class MainActivity extends Activity {
@@ -206,7 +257,9 @@ jobs:
                   b.setTextColor(cor);
                   GradientDrawable forma = new GradientDrawable();
                   forma.setColor(fundo);
-                  forma.setCornerRadius(dp(28));
+                  forma.setCornerRadius(dp(8));
+                  b.setTypeface(Typeface.MONOSPACE);
+                  b.setLetterSpacing(0.2f);
                   forma.setStroke(dp(1), 0xFF4FE3FF);
                   b.setBackground(forma);
                   LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, dp(56));
@@ -227,7 +280,9 @@ jobs:
                   tela.setOrientation(LinearLayout.VERTICAL);
                   tela.setGravity(Gravity.CENTER_HORIZONTAL);
                   tela.setPadding(dp(28), dp(20), dp(28), dp(28));
-                  tela.setBackgroundColor(0xFF040B1C);
+                  tela.setBackground(new GradientDrawable(
+                          GradientDrawable.Orientation.TOP_BOTTOM,
+                          new int[]{0xFF02060F, 0xFF07182F, 0xFF02060F}));
 
                   Painel painel = new Painel(this);
                   painel.setLayoutParams(new LinearLayout.LayoutParams(-1, 0, 1));
@@ -236,7 +291,8 @@ jobs:
                   status.setText(temChave ? "Toque em Ligar e diga: Jarvis"
                           : "Cole sua chave do Gemini e salve");
                   status.setTextColor(0xFFBFEFFF);
-                  status.setTextSize(16);
+                  status.setTextSize(13);
+                  status.setTypeface(Typeface.MONOSPACE);
                   status.setGravity(Gravity.CENTER);
 
                   EditText campo = new EditText(this);
@@ -281,7 +337,30 @@ jobs:
                       status.setText("Jarvis desligado");
                   });
 
-                  tela.addView(painel);
+                  TextView titulo = new TextView(this);
+              titulo.setText("SISTEMA  J.A.R.V.I.S");
+              titulo.setTextColor(0xFF4FE3FF);
+              titulo.setTextSize(12);
+              titulo.setTypeface(Typeface.MONOSPACE);
+              titulo.setLetterSpacing(0.3f);
+              titulo.setGravity(Gravity.CENTER);
+              TextClock relogio = new TextClock(this);
+              relogio.setFormat24Hour("HH:mm");
+              relogio.setFormat12Hour("HH:mm");
+              relogio.setTextColor(0xFFFFFFFF);
+              relogio.setTextSize(44);
+              relogio.setTypeface(Typeface.create("sans-serif-thin", Typeface.NORMAL));
+              relogio.setGravity(Gravity.CENTER);
+              TextClock data = new TextClock(this);
+              data.setFormat24Hour("dd/MM/yyyy");
+              data.setFormat12Hour("dd/MM/yyyy");
+              data.setTextColor(0xFF5E8AA3);
+              data.setTypeface(Typeface.MONOSPACE);
+              data.setGravity(Gravity.CENTER);
+              tela.addView(titulo);
+              tela.addView(relogio);
+              tela.addView(data);
+              tela.addView(painel);
                   tela.addView(status);
                   tela.addView(campo);
                   tela.addView(salvar);
