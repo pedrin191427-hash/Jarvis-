@@ -46,7 +46,7 @@ jobs:
                   minSdk 30
                   targetSdk 34
                   versionCode((System.getenv('GITHUB_RUN_NUMBER') ?: '1') as int)
-                  versionName '9.0'
+                  versionName '10.0'
               }
           }
           dependencies {
@@ -296,6 +296,11 @@ jobs:
           import android.view.View;
           import android.text.InputType;
           import android.os.SystemClock;
+          import android.speech.tts.TextToSpeech;
+          import android.speech.tts.Voice;
+          import java.util.ArrayList;
+          import java.util.Collections;
+          import java.util.List;
           import android.view.Gravity;
           import android.widget.Button;
           import android.widget.EditText;
@@ -457,6 +462,9 @@ jobs:
                   tela.addView(salvar);
                   tela.addView(ligar);
                   tela.addView(desligar);
+              Button trocarVoz = botao("TROCAR VOZ", 0x00000000, cor);
+              trocarVoz.setOnClickListener(v -> proximaVoz(dados));
+              tela.addView(trocarVoz);
                   tela.addView(trocar);
                   if (!Settings.canDrawOverlays(this)) {
                       Button permitir = botao("PERMITIR ALARMES", 0x00000000, cor);
@@ -468,6 +476,49 @@ jobs:
                   setContentView(tela);
               }
 
+              private TextToSpeech amostra;
+
+              private void proximaVoz(SharedPreferences dados) {
+                  if (amostra != null) {
+                      tocarProxima(dados);
+                      return;
+                  }
+                  amostra = new TextToSpeech(this, r -> {
+                      if (r == TextToSpeech.SUCCESS) tocarProxima(dados);
+                  });
+              }
+
+              private void tocarProxima(SharedPreferences dados) {
+                  List<Voice> vozes = new ArrayList<>();
+                  if (amostra.getVoices() != null) {
+                      for (Voice v : amostra.getVoices()) {
+                          if (v.getLocale().getLanguage().startsWith("p")
+                                  && v.getLocale().getCountry().startsWith("BR")
+                                  && !v.isNetworkConnectionRequired()) vozes.add(v);
+                      }
+                  }
+                  if (vozes.isEmpty()) {
+                      status.setText("Não achei outras vozes em português.");
+                      return;
+                  }
+                  Collections.sort(vozes, (a, b) -> a.getName().compareTo(b.getName()));
+                  int atual = -1;
+                  for (int i = 0; i < vozes.size(); i++) {
+                      if (vozes.get(i).getName().equals(dados.getString("voz", ""))) atual = i;
+                  }
+                  Voice nova = vozes.get((atual + 1) % vozes.size());
+                  dados.edit().putString("voz", nova.getName()).apply();
+                  amostra.setVoice(nova);
+                  amostra.setPitch(0.9f);
+                  amostra.speak("Às suas ordens, senhor.", TextToSpeech.QUEUE_FLUSH, null, "a");
+                  status.setText("Voz " + ((atual + 1) % vozes.size() + 1) + " de " + vozes.size());
+              }
+
+              @Override
+              protected void onDestroy() {
+                  if (amostra != null) amostra.shutdown();
+                  super.onDestroy();
+              }
               private void ligar() {
                   if (checkSelfPermission(Manifest.permission.RECORD_AUDIO)
                           != PackageManager.PERMISSION_GRANTED) {
@@ -589,7 +640,7 @@ jobs:
                   });
 
                   StorageService.unpack(this, "model-en-us", "model",
-                          m -> { modelo = m; ouvir(); },
+                          m -> { modelo = m; cumprimentar(0); },
                           e -> avisar("Erro no modelo de voz: " + e.getMessage()));
                   return START_NOT_STICKY;
               }
@@ -608,6 +659,14 @@ jobs:
                   }
               }
 
+              private void cumprimentar(int tentativas) {
+                  if (encerrado) return;
+                  if (!vozPronta && tentativas < 20) {
+                      principal.postDelayed(() -> cumprimentar(tentativas + 1), 200);
+                      return;
+                  }
+                  falar("Bem-vindo de volta, senhor. Sistemas online.", this::ouvir);
+              }
               private void soltarMicrofone() {
                   if (ouvinte != null) { ouvinte.stop(); ouvinte.shutdown(); ouvinte = null; }
                   if (reconhecedor != null) { reconhecedor.close(); reconhecedor = null; }
@@ -619,7 +678,14 @@ jobs:
                   estado = "FALANDO";
                   falaAtual = "fala" + (++contador);
                   if (vozPronta) {
-                      voz.setPitch(ultron ? 0.6f : 1f);
+                      String nome = getSharedPreferences("jarvis", MODE_PRIVATE)
+                              .getString("voz", "");
+                      if (!nome.isEmpty() && voz.getVoices() != null) {
+                          for (android.speech.tts.Voice v : voz.getVoices()) {
+                              if (v.getName().equals(nome)) voz.setVoice(v);
+                          }
+                      }
+                      voz.setPitch(ultron ? 0.6f : 0.9f);
                       voz.setSpeechRate(ultron ? 0.9f : 1f);
                   }
                   if (!vozPronta || voz.speak(texto, TextToSpeech.QUEUE_FLUSH, null, falaAtual)
@@ -905,7 +971,7 @@ jobs:
                   ultron = ativar;
                   mudouEm = SystemClock.uptimeMillis();
                   if (voz != null) {
-                      voz.setPitch(ativar ? 0.6f : 1f);
+                      voz.setPitch(ativar ? 0.6f : 0.9f);
                       voz.setSpeechRate(ativar ? 0.9f : 1f);
                   }
                   getSystemService(Vibrator.class).vibrate(VibrationEffect.createWaveform(
