@@ -9,6 +9,7 @@ jobs:
   apk:
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/cache@v4
         with:
           path: ~/.android/debug.keystore
@@ -45,7 +46,7 @@ jobs:
                   minSdk 30
                   targetSdk 34
                   versionCode((System.getenv('GITHUB_RUN_NUMBER') ?: '1') as int)
-                  versionName '3.0'
+                  versionName '4.0'
               }
           }
           dependencies {
@@ -65,7 +66,7 @@ jobs:
               <queries>
                   <intent><action android:name="android.intent.action.TTS_SERVICE"/></intent>
               </queries>
-              <application android:label="Jarvis" android:allowBackup="false" android:theme="@android:style/Theme.DeviceDefault">
+              <application android:label="Jarvis" android:icon="@mipmap/ic_launcher" android:allowBackup="false" android:theme="@android:style/Theme.Material.NoActionBar">
                   <activity android:name=".MainActivity" android:exported="true">
                       <intent-filter>
                           <action android:name="android.intent.action.MAIN"/>
@@ -78,6 +79,98 @@ jobs:
           </manifest>
           EOF
 
+          mkdir -p app/src/main/res/drawable-nodpi app/src/main/res/drawable app/src/main/res/mipmap-anydpi-v26 app/src/main/res/values
+          cp icone.jpg app/src/main/res/drawable-nodpi/foto.jpg
+          cat > app/src/main/res/values/cores.xml <<'EOF'
+          <resources><color name="fundo">#040B1C</color></resources>
+          EOF
+          cat > app/src/main/res/drawable/frente.xml <<'EOF'
+          <inset xmlns:android="http://schemas.android.com/apk/res/android"
+              android:drawable="@drawable/foto" android:inset="17%"/>
+          EOF
+          cat > app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml <<'EOF'
+          <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+              <background android:drawable="@color/fundo"/>
+              <foreground android:drawable="@drawable/frente"/>
+          </adaptive-icon>
+          EOF
+
+          cat > app/src/main/java/com/meu/jarvis/Painel.java <<'EOF'
+          package com.meu.jarvis;
+
+          import android.content.Context;
+          import android.graphics.Canvas;
+          import android.graphics.Paint;
+          import android.graphics.RectF;
+          import android.os.SystemClock;
+          import android.view.View;
+
+          /** Anéis animados que reagem ao que o Jarvis está fazendo. */
+          public class Painel extends View {
+              private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+              private final RectF r = new RectF();
+              private float giro, pulso;
+              private long antes = SystemClock.uptimeMillis();
+
+              public Painel(Context c) { super(c); }
+
+              private void arco(Canvas c, float cx, float cy, float raio, float largura,
+                                int cor, float inicio, float tamanho) {
+                  p.setStyle(Paint.Style.STROKE);
+                  p.setStrokeWidth(largura);
+                  p.setColor(cor);
+                  r.set(cx - raio, cy - raio, cx + raio, cy + raio);
+                  c.drawArc(r, inicio, tamanho, false, p);
+              }
+
+              @Override
+              protected void onDraw(Canvas c) {
+                  String estado = JarvisService.estado;
+                  long agora = SystemClock.uptimeMillis();
+                  float passo = Math.min(50, agora - antes) / 1000f;
+                  antes = agora;
+
+                  float velocidade = estado.equals("PENSANDO") ? 160
+                          : estado.equals("DESLIGADO") ? 6 : 30;
+                  giro = (giro + velocidade * passo) % 360;
+
+                  float alvo = 0;
+                  if (estado.equals("ESCUTANDO")) alvo = JarvisService.nivel;
+                  if (estado.equals("FALANDO"))
+                      alvo = (float) Math.abs(Math.sin(agora / 110.0)) * 0.8f;
+                  pulso += (alvo - pulso) * 0.3f;
+
+                  int forte = estado.equals("DESLIGADO") ? 0xFF35607A : 0xFF4FE3FF;
+                  int fraco = (forte & 0x00FFFFFF) | 0x55000000;
+                  float cx = getWidth() / 2f, cy = getHeight() / 2f;
+                  float u = Math.min(getWidth(), getHeight()) / 200f;
+
+                  arco(c, cx, cy, 92 * u, u, fraco, 0, 360);
+                  for (int i = 0; i < 3; i++)
+                      arco(c, cx, cy, 92 * u, 4 * u, forte, giro + i * 120, 38);
+                  arco(c, cx, cy, 80 * u, u, fraco, 0, 360);
+                  for (int i = 0; i < 48; i++)
+                      arco(c, cx, cy, 73 * u, 6 * u, fraco, -giro / 2 + i * 7.5f, 2.5f);
+                  for (int i = 0; i < 2; i++)
+                      arco(c, cx, cy, 63 * u, 2 * u, forte, -giro * 1.5f + i * 180, 110);
+
+                  float miolo = (48 + 8 * pulso) * u;
+                  arco(c, cx, cy, miolo, 12 * u, (forte & 0x00FFFFFF) | 0x22000000, 0, 360);
+                  arco(c, cx, cy, miolo, 4 * u, forte, 0, 360);
+
+                  p.setStyle(Paint.Style.FILL);
+                  p.setTextAlign(Paint.Align.CENTER);
+                  p.setColor(forte);
+                  p.setTextSize(13 * u);
+                  c.drawText("J.A.R.V.I.S", cx, cy + 2 * u, p);
+                  p.setTextSize(7 * u);
+                  c.drawText(estado, cx, cy + 16 * u, p);
+
+                  postInvalidateDelayed(estado.equals("DESLIGADO") ? 80 : 16);
+              }
+          }
+          EOF
+
           cat > app/src/main/java/com/meu/jarvis/MainActivity.java <<'EOF'
           package com.meu.jarvis;
 
@@ -86,7 +179,9 @@ jobs:
           import android.content.Intent;
           import android.content.SharedPreferences;
           import android.content.pm.PackageManager;
+          import android.graphics.drawable.GradientDrawable;
           import android.os.Bundle;
+          import android.view.View;
           import android.text.InputType;
           import android.view.Gravity;
           import android.widget.Button;
@@ -97,55 +192,98 @@ jobs:
           public class MainActivity extends Activity {
               private TextView status;
 
+              private int dp(int v) {
+                  return (int) (v * getResources().getDisplayMetrics().density);
+              }
+
+              private Button botao(String texto, int fundo, int cor) {
+                  Button b = new Button(this);
+                  b.setText(texto);
+                  b.setTextColor(cor);
+                  GradientDrawable forma = new GradientDrawable();
+                  forma.setColor(fundo);
+                  forma.setCornerRadius(dp(28));
+                  forma.setStroke(dp(1), 0xFF4FE3FF);
+                  b.setBackground(forma);
+                  LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, dp(56));
+                  lp.topMargin = dp(12);
+                  b.setLayoutParams(lp);
+                  return b;
+              }
+
               @Override
               protected void onCreate(Bundle state) {
                   super.onCreate(state);
+                  getWindow().setStatusBarColor(0xFF040B1C);
+                  getWindow().setNavigationBarColor(0xFF040B1C);
                   SharedPreferences dados = getSharedPreferences("jarvis", MODE_PRIVATE);
+                  boolean temChave = !dados.getString("chave", "").isEmpty();
 
                   LinearLayout tela = new LinearLayout(this);
                   tela.setOrientation(LinearLayout.VERTICAL);
-                  tela.setGravity(Gravity.CENTER);
-                  tela.setPadding(48, 48, 48, 48);
+                  tela.setGravity(Gravity.CENTER_HORIZONTAL);
+                  tela.setPadding(dp(28), dp(20), dp(28), dp(28));
+                  tela.setBackgroundColor(0xFF040B1C);
+
+                  Painel painel = new Painel(this);
+                  painel.setLayoutParams(new LinearLayout.LayoutParams(-1, 0, 1));
 
                   status = new TextView(this);
-                  status.setText(dados.getString("chave", "").isEmpty()
-                          ? "Cole sua chave do Gemini e toque em Salvar"
-                          : "Chave salva. Toque em Ligar e diga: Jarvis");
-                  status.setTextSize(20);
+                  status.setText(temChave ? "Toque em Ligar e diga: Jarvis"
+                          : "Cole sua chave do Gemini e salve");
+                  status.setTextColor(0xFFBFEFFF);
+                  status.setTextSize(16);
                   status.setGravity(Gravity.CENTER);
 
                   EditText campo = new EditText(this);
                   campo.setHint("Chave de API do Gemini");
+                  campo.setHintTextColor(0xFF5E8AA3);
+                  campo.setTextColor(0xFFFFFFFF);
                   campo.setSingleLine(true);
                   campo.setInputType(InputType.TYPE_CLASS_TEXT
                           | InputType.TYPE_TEXT_VARIATION_PASSWORD);
 
-                  Button salvar = new Button(this);
-                  salvar.setText("Salvar chave");
+                  Button salvar = botao("Salvar chave", 0x00000000, 0xFF4FE3FF);
+                  TextView trocar = new TextView(this);
+                  trocar.setText("Trocar chave");
+                  trocar.setTextColor(0xFF5E8AA3);
+                  trocar.setGravity(Gravity.CENTER);
+                  trocar.setPadding(0, dp(18), 0, 0);
+
+                  campo.setVisibility(temChave ? View.GONE : View.VISIBLE);
+                  salvar.setVisibility(temChave ? View.GONE : View.VISIBLE);
+                  trocar.setVisibility(temChave ? View.VISIBLE : View.GONE);
+                  trocar.setOnClickListener(v -> {
+                      campo.setVisibility(View.VISIBLE);
+                      salvar.setVisibility(View.VISIBLE);
+                      trocar.setVisibility(View.GONE);
+                  });
                   salvar.setOnClickListener(v -> {
                       String chave = campo.getText().toString().trim();
                       if (chave.isEmpty()) return;
                       dados.edit().putString("chave", chave).apply();
                       campo.setText("");
+                      campo.setVisibility(View.GONE);
+                      salvar.setVisibility(View.GONE);
+                      trocar.setVisibility(View.VISIBLE);
                       status.setText("Chave salva. Agora toque em Ligar.");
                   });
 
-                  Button ligar = new Button(this);
-                  ligar.setText("Ligar Jarvis");
+                  Button ligar = botao("LIGAR", 0xFF4FE3FF, 0xFF040B1C);
                   ligar.setOnClickListener(v -> ligar());
-
-                  Button desligar = new Button(this);
-                  desligar.setText("Desligar");
+                  Button desligar = botao("DESLIGAR", 0x00000000, 0xFF4FE3FF);
                   desligar.setOnClickListener(v -> {
                       stopService(new Intent(this, JarvisService.class));
                       status.setText("Jarvis desligado");
                   });
 
+                  tela.addView(painel);
                   tela.addView(status);
                   tela.addView(campo);
                   tela.addView(salvar);
                   tela.addView(ligar);
                   tela.addView(desligar);
+                  tela.addView(trocar);
                   setContentView(tela);
               }
 
@@ -158,7 +296,7 @@ jobs:
                       return;
                   }
                   startForegroundService(new Intent(this, JarvisService.class));
-                  status.setText("Jarvis ligado. Espere a notificação dizer que está ouvindo.");
+                  status.setText("Espere aparecer OUVINDO e diga: Jarvis");
               }
 
               @Override
@@ -217,6 +355,8 @@ jobs:
               private static final String[] MODELOS =
                       {"gemini-3.5-flash-lite", "gemini-3.1-flash-lite"};
               private static final int TAXA = 16000;
+              static volatile String estado = "DESLIGADO";
+              static volatile float nivel;
 
               private final Handler principal = new Handler(Looper.getMainLooper());
               private Model modelo;
@@ -271,6 +411,7 @@ jobs:
                       reconhecedor = new Recognizer(modelo, TAXA, "[\"jarvis\", \"[unk]\"]");
                       ouvinte = new SpeechService(reconhecedor, TAXA);
                       ouvinte.startListening(this);
+                      estado = "OUVINDO";
                       avisar("Ouvindo. Diga: Jarvis");
                   } catch (Exception e) {
                       avisar("Erro no microfone: " + e.getMessage());
@@ -285,6 +426,7 @@ jobs:
               private void falar(String texto, Runnable depois) {
                   if (encerrado) return;
                   depoisDeFalar = depois;
+                  estado = "FALANDO";
                   falaAtual = "fala" + (++contador);
                   if (!vozPronta || voz.speak(texto, TextToSpeech.QUEUE_FLUSH, null, falaAtual)
                           != TextToSpeech.SUCCESS) {
@@ -303,10 +445,11 @@ jobs:
                   if (ocupado || !texto.contains("jarvis")) return;
                   ocupado = true;
                   soltarMicrofone();
-                  falar("Pois não?", this::escutarPergunta);
+                  falar("Sim?", this::escutarPergunta);
               }
 
               private void escutarPergunta() {
+                  estado = "ESCUTANDO";
                   avisar("Pode falar...");
                   String chave = getSharedPreferences("jarvis", MODE_PRIVATE)
                           .getString("chave", "");
@@ -322,6 +465,7 @@ jobs:
                               principal.post(() -> falar("Não ouvi nada, senhor.", this::ouvir));
                               return;
                           }
+                          estado = "PENSANDO";
                           principal.post(() -> avisar("Pensando..."));
                           resposta = perguntar(chave, audio);
                       } catch (Exception e) {
@@ -358,6 +502,7 @@ jobs:
                       short[] pedaco = new short[TAXA / 10];
                       double ruido = 250;
                       int total = 0, silencio = 0, voto = 0;
+                      double pico = 0;
                       while (!encerrado && total < 120) {
                           int n = microfone.read(pedaco, 0, pedaco.length);
                           if (n <= 0) throw new Exception("microfone indisponível");
@@ -371,14 +516,16 @@ jobs:
                           total++;
                           double volume = Math.sqrt(soma / n);
                           ruido = Math.max(80, Math.min(ruido, volume));
-                          if (volume > Math.max(ruido * 2, 300)) {
+                          nivel = (float) Math.min(1, volume / 3000);
+                          pico = Math.max(pico, volume);
+                          if (volume > Math.max(Math.max(ruido * 2, 300), pico * 0.2)) {
                               if (++voto >= 2) falou = true;
                               silencio = 0;
                           } else {
                               voto = 0;
                               silencio++;
                           }
-                          if (falou && silencio >= 15) break;
+                          if (falou && silencio >= 8) break;
                           if (!falou && total >= 60) break;
                       }
                   } finally {
@@ -400,7 +547,7 @@ jobs:
                   String agora = new SimpleDateFormat("EEEE, dd/MM/yyyy, HH:mm",
                           new Locale("pt", "BR")).format(new Date());
                   String instrucao = "Você é o Jarvis, um assistente de voz. O áudio é o pedido "
-                          + "do usuário. Responda em português do Brasil, em no máximo três frases, "
+                          + "do usuário. Responda em português do Brasil, em no máximo duas frases curtas, "
                           + "sem markdown, listas ou emojis. Chame o usuário de senhor. Agora é "
                           + agora + ". Você só conversa: não controla o celular nem pesquisa na "
                           + "internet. Se pedirem isso, diga que ainda não consegue.";
@@ -409,7 +556,9 @@ jobs:
                           .put("mime_type", "audio/wav")
                           .put("data", Base64.encodeToString(audio, Base64.NO_WRAP));
                   JSONObject corpo = new JSONObject()
-                          .put("system_instruction", new JSONObject().put("parts",
+                          .put("generationConfig", new JSONObject().put("thinkingConfig",
+                          new JSONObject().put("thinkingLevel", "minimal")))
+                  .put("system_instruction", new JSONObject().put("parts",
                                   new JSONArray().put(new JSONObject().put("text", instrucao))))
                           .put("contents", new JSONArray().put(new JSONObject().put("parts",
                                   new JSONArray().put(new JSONObject().put("inline_data", dados)))));
@@ -428,6 +577,12 @@ jobs:
                           c.setDoOutput(true);
                           try (OutputStream saida = c.getOutputStream()) { saida.write(envio); }
                           int codigo = c.getResponseCode();
+                          if (codigo == 400 && corpo.has("generationConfig")) {
+                              corpo.remove("generationConfig");
+                              envio = corpo.toString().getBytes(StandardCharsets.UTF_8);
+                              m--;
+                              continue;
+                          }
                           if (codigo == 404 && m + 1 < MODELOS.length) continue;
                           if (codigo != 200) throw new Exception("HTTP " + codigo);
 
@@ -474,6 +629,7 @@ jobs:
               @Override
               public void onDestroy() {
                   encerrado = true;
+                  estado = "DESLIGADO";
                   principal.removeCallbacksAndMessages(null);
                   soltarMicrofone();
                   if (voz != null) voz.shutdown();
