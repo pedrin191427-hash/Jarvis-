@@ -45,7 +45,7 @@ jobs:
                   minSdk 30
                   targetSdk 34
                   versionCode((System.getenv('GITHUB_RUN_NUMBER') ?: '1') as int)
-                  versionName '2.0'
+                  versionName '3.0'
               }
           }
           dependencies {
@@ -319,7 +319,7 @@ jobs:
                       try {
                           byte[] audio = gravar();
                           if (audio == null) {
-                              principal.post(this::ouvir);
+                              principal.post(() -> falar("Não ouvi nada, senhor.", this::ouvir));
                               return;
                           }
                           principal.post(() -> avisar("Pensando..."));
@@ -356,7 +356,7 @@ jobs:
                   try {
                       microfone.startRecording();
                       short[] pedaco = new short[TAXA / 10];
-                      double ruido = 1000;
+                      double ruido = 250;
                       int total = 0, silencio = 0, voto = 0;
                       while (!encerrado && total < 120) {
                           int n = microfone.read(pedaco, 0, pedaco.length);
@@ -370,8 +370,8 @@ jobs:
                           pcm.write(b.array());
                           total++;
                           double volume = Math.sqrt(soma / n);
-                          ruido = Math.max(100, Math.min(ruido, volume));
-                          if (volume > Math.max(ruido * 3, 500)) {
+                          ruido = Math.max(80, Math.min(ruido, volume));
+                          if (volume > Math.max(ruido * 2, 300)) {
                               if (++voto >= 2) falou = true;
                               silencio = 0;
                           } else {
