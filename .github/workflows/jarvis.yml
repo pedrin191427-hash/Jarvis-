@@ -46,7 +46,7 @@ jobs:
                   minSdk 30
                   targetSdk 34
                   versionCode((System.getenv('GITHUB_RUN_NUMBER') ?: '1') as int)
-                  versionName '16.0'
+                  versionName '17.0'
               }
           }
           dependencies {
@@ -68,6 +68,7 @@ jobs:
               <uses-permission android:name="android.permission.VIBRATE"/>
               <uses-permission android:name="android.permission.CAMERA"/>
               <uses-feature android:name="android.hardware.camera" android:required="false"/>
+              <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
               <queries>
                   <intent><action android:name="android.intent.action.TTS_SERVICE"/></intent>
                   <intent>
@@ -84,6 +85,12 @@ jobs:
                   </activity>
                   <activity android:name=".HoloActivity" android:exported="false" android:launchMode="singleTop"
                       android:configChanges="orientation|screenSize|screenLayout|keyboardHidden"/>
+                  <receiver android:name=".Inicio" android:exported="false">
+                      <intent-filter>
+                          <action android:name="android.intent.action.BOOT_COMPLETED"/>
+                          <action android:name="android.intent.action.MY_PACKAGE_REPLACED"/>
+                      </intent-filter>
+                  </receiver>
                   <service android:name=".JarvisService" android:exported="false"
                       android:foregroundServiceType="microphone"/>
               </application>
@@ -405,6 +412,36 @@ jobs:
               }
           }
           EOF
+          cat > app/src/main/java/com/meu/jarvis/Inicio.java <<'EOF'
+          package com.meu.jarvis;
+
+          import android.app.Notification;
+          import android.app.NotificationChannel;
+          import android.app.NotificationManager;
+          import android.app.PendingIntent;
+          import android.content.BroadcastReceiver;
+          import android.content.Context;
+          import android.content.Intent;
+
+          /** O Android não deixa ligar o microfone sozinho; deixamos a um toque. */
+          public class Inicio extends BroadcastReceiver {
+              @Override
+              public void onReceive(Context c, Intent i) {
+                  NotificationManager nm = c.getSystemService(NotificationManager.class);
+                  nm.createNotificationChannel(new NotificationChannel(
+                          "inicio", "Ligar o Jarvis", NotificationManager.IMPORTANCE_DEFAULT));
+                  PendingIntent abrir = PendingIntent.getActivity(c, 0,
+                          new Intent(c, MainActivity.class), PendingIntent.FLAG_IMMUTABLE);
+                  nm.notify(2, new Notification.Builder(c, "inicio")
+                          .setContentTitle("Jarvis")
+                          .setContentText("Toque para me ligar, senhor.")
+                          .setSmallIcon(android.R.drawable.ic_btn_speak_now)
+                          .setContentIntent(abrir)
+                          .setAutoCancel(true)
+                          .build());
+              }
+          }
+          EOF
           cat > app/src/main/java/com/meu/jarvis/MainActivity.java <<'EOF'
           package com.meu.jarvis;
 
@@ -454,6 +491,13 @@ jobs:
               protected void onResume() {
                   super.onResume();
                   relogioModo.post(vigiar);
+                  SharedPreferences d = getSharedPreferences("jarvis", MODE_PRIVATE);
+                  if (!d.getString("chave", "").isEmpty() && !d.getBoolean("parado", false)
+                          && JarvisService.estado.equals("DESLIGADO")
+                          && checkSelfPermission(Manifest.permission.RECORD_AUDIO)
+                          == PackageManager.PERMISSION_GRANTED) {
+                      startForegroundService(new Intent(this, JarvisService.class));
+                  }
               }
 
               @Override
@@ -553,9 +597,13 @@ jobs:
                   });
 
                   Button ligar = botao("LIGAR", cor, fundo);
-                  ligar.setOnClickListener(v -> ligar());
+                  ligar.setOnClickListener(v -> {
+                      dados.edit().putBoolean("parado", false).apply();
+                      ligar();
+                  });
                   Button desligar = botao("DESLIGAR", 0x00000000, cor);
                   desligar.setOnClickListener(v -> {
+                      dados.edit().putBoolean("parado", true).apply();
                       stopService(new Intent(this, JarvisService.class));
                       status.setText("Jarvis desligado");
                   });

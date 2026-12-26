@@ -19,11 +19,14 @@ button{background:#02060fcc;color:#4fe3ff;border:1px solid #4fe3ff;border-radius
 <canvas id="tela"></canvas>
 <div id="aviso">Ligando a câmera...</div>
 <div id="resumo"></div>
-<div id="barra"><button id="desmontar">DESMONTAR</button><button id="explodir">EXPLODIR</button><button id="prox">PRÓXIMO</button><button id="virar">VIRAR CÂMERA</button><button id="zerar">CENTRAR</button><button id="nomes">NOMES</button><button id="foto">FOTO</button></div>
+<div id="barra"><button id="desmontar">DESMONTAR</button><button id="explodir">EXPLODIR</button><button id="prox">PRÓXIMO</button><button id="virar">VIRAR CÂMERA</button><button id="zerar">CENTRAR</button><button id="nomes">NOMES</button><button id="foto">FOTO</button><button id="piramide">PIRÂMIDE</button></div>
 <script type="module">
 const video = document.getElementById('video');
 const tela = document.getElementById('tela');
-const g = tela.getContext('2d');
+const principal = tela.getContext('2d');
+let g = principal, piramide = false;
+const quadro = document.createElement('canvas');
+quadro.width = quadro.height = 420;
 const aviso = document.getElementById('aviso');
 
 // ---------- modelos 3D: cada peça é uma lista de faces ----------
@@ -161,6 +164,14 @@ document.getElementById('foto').onclick = () => {
     ? 'Foto salva na galeria' : 'Não consegui salvar a foto';
 };
 
+// ---------- pirâmide: quatro vistas que viram um holograma no ar ----------
+function mostrarPiramide(sim) {
+  piramide = sim;
+  for (const id of ['barra', 'aviso', 'resumo', 'video'])
+    document.getElementById(id).style.visibility = sim ? 'hidden' : 'visible';
+  document.body.style.background = sim ? '#000' : '#02060f';
+}
+document.getElementById('piramide').onclick = () => mostrarPiramide(true);
 // ---------- desmontar ----------
 document.getElementById('desmontar').onclick = e => {
   desmontando = !desmontando; pega = null;
@@ -190,6 +201,7 @@ function arrastar(p, dx, dy) {
 // ---------- toque na tela (reserva) ----------
 let dedo = null;
 tela.onpointerdown = e => {
+  if (piramide) { mostrarPiramide(false); return; }
   dedo = [e.clientX, e.clientY];
   if (desmontando) pega = pegar(e.clientX, e.clientY);
 };
@@ -274,7 +286,9 @@ function lerMaos() {
 function desenhar() {
   const W = innerWidth, H = innerHeight;
   if (tela.width !== W || tela.height !== H) { tela.width = W; tela.height = H; }
-  g.clearRect(0, 0, W, H);
+  g = piramide ? quadro.getContext('2d') : principal;
+  const LW = piramide ? quadro.width : W, LH = piramide ? quadro.height : H;
+  g.clearRect(0, 0, LW, LH);
   const agora = performance.now();
   const q = Math.min(3, (agora - tempoAntes) / 16.7);
   tempoAntes = agora;
@@ -291,8 +305,10 @@ function desenhar() {
     v[0] += (m.pts[i][0] - v[0]) * .4; v[1] += (m.pts[i][1] - v[1]) * .4;
   });
 
-  const base = Math.min(W, H) * .32 * escala;
-  const cx = W / 2 + px, cy = H / 2 + py;
+  const base = Math.min(LW, LH) * (piramide ? .34 : .32) * escala;
+  // o holograma flutua suavemente
+  const cx = LW / 2 + (piramide ? 0 : px);
+  const cy = LH / 2 + (piramide ? 0 : py) + Math.sin(agora / 900) * base * .07;
   const cosY = Math.cos(ry), senY = Math.sin(ry), cosX = Math.cos(rx), senX = Math.sin(rx);
   const girado = ([x, y, z]) => {
     const x1 = x * cosY + z * senY, z1 = z * cosY - x * senY;
@@ -301,7 +317,7 @@ function desenhar() {
   const naProj = v => { const f = 4 / (4 + v[2]); return [cx + v[0] * base * f, cy + v[1] * base * f]; };
 
   // base de projeção e feixe de luz
-  const chao = cy + base * 1.35;
+  const chao = LH / 2 + (piramide ? 0 : py) + base * 1.35;
   const luz = g.createLinearGradient(0, chao, 0, cy - base);
   luz.addColorStop(0, 'rgba(79,227,255,.22)'); luz.addColorStop(1, 'rgba(79,227,255,0)');
   g.fillStyle = luz;
@@ -356,6 +372,21 @@ function desenhar() {
     g.fillRect(cx + Math.sin(i * 12.9) * base * 1.2, chao - t * base * 2.4, 2, 2);
   }
   g.globalAlpha = 1;
+  if (piramide) {
+    const lado = Math.min(W, H), t = lado * .36;
+    principal.fillStyle = '#000'; principal.fillRect(0, 0, W, H);
+    for (let k = 0; k < 4; k++) {
+      principal.save();
+      principal.translate(W / 2, H / 2);
+      principal.rotate(k * Math.PI / 2);
+      principal.translate(0, lado * .31);
+      principal.scale(1, -1);
+      principal.drawImage(quadro, -t / 2, -t / 2, t, t);
+      principal.restore();
+    }
+    requestAnimationFrame(desenhar);
+    return;
+  }
   for (const m of maos) {
     g.fillStyle = m.pinca ? '#ffd24f' : '#4fe3ff';
     for (const [x, y] of m.ver) { g.beginPath(); g.arc(x, y, 3, 0, T); g.fill(); }
