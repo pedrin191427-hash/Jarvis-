@@ -46,7 +46,7 @@ jobs:
                   minSdk 30
                   targetSdk 34
                   versionCode((System.getenv('GITHUB_RUN_NUMBER') ?: '1') as int)
-                  versionName '17.0'
+                  versionName '18.0'
               }
           }
           dependencies {
@@ -118,177 +118,240 @@ jobs:
 
           import android.content.Context;
           import android.graphics.Canvas;
+          import android.graphics.LinearGradient;
           import android.graphics.Paint;
+          import android.graphics.Path;
           import android.graphics.RadialGradient;
           import android.graphics.RectF;
           import android.graphics.Shader;
           import android.graphics.Typeface;
+          import android.os.BatteryManager;
           import android.os.SystemClock;
           import android.view.View;
 
-          /** Núcleo holográfico que reage ao que o Jarvis está fazendo. */
+          import java.text.SimpleDateFormat;
+          import java.util.Date;
+          import java.util.Locale;
+
+          /** Tela inteira do Jarvis: fundo, informações e núcleo que reage à voz. */
           public class Painel extends View {
               private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
               private final RectF r = new RectF();
-              private float giro, pulso, cx, cy, u;
+              private final Path caminho = new Path();
+              private final long inicio = SystemClock.uptimeMillis();
+              private long antes = inicio, toque;
+              private float giro, pulso, cx, cy, u, d;
               private int cor;
-              private long antes = SystemClock.uptimeMillis();
 
-              public Painel(Context c) { super(c); }
+              public Painel(Context c) {
+                  super(c);
+                  d = getResources().getDisplayMetrics().density;
+              }
 
-              private int alfa(int a) { return (cor & 0x00FFFFFF) | (a << 24); }
+              private int alfa(int a) {
+                  return (cor & 0x00FFFFFF) | (Math.max(0, Math.min(255, a)) << 24);
+              }
 
-              private void arco(Canvas c, float raio, float largura, int a,
-                                float inicio, float tamanho) {
+              private void arco(Canvas c, float raio, float largura, int a, float de, float tamanho) {
                   p.setStyle(Paint.Style.STROKE);
                   p.setStrokeWidth(largura * u);
                   p.setColor(alfa(a));
                   r.set(cx - raio * u, cy - raio * u, cx + raio * u, cy + raio * u);
-                  c.drawArc(r, inicio, tamanho, false, p);
+                  c.drawArc(r, de, tamanho, false, p);
               }
 
-              private void hexagono(Canvas c, float raio, float rotacao, int a) {
-                  for (int i = 0; i < 6; i++) {
-                      double a1 = Math.toRadians(rotacao + i * 60);
-                      double a2 = Math.toRadians(rotacao + i * 60 + 60);
-                      p.setStyle(Paint.Style.STROKE);
-                      p.setStrokeWidth(1.2f * u);
-                      p.setColor(alfa(a));
-                      c.drawLine(cx + (float) Math.cos(a1) * raio * u,
-                              cy + (float) Math.sin(a1) * raio * u,
-                              cx + (float) Math.cos(a2) * raio * u,
-                              cy + (float) Math.sin(a2) * raio * u, p);
-                  }
-              }
-              /** Arco com brilho em volta. */
-              private void neon(Canvas c, float raio, float largura,
-                                float inicio, float tamanho) {
-                  arco(c, raio, largura * 4, 18, inicio, tamanho);
-                  arco(c, raio, largura * 2, 50, inicio, tamanho);
-                  arco(c, raio, largura, 255, inicio, tamanho);
+              private void neon(Canvas c, float raio, float largura, float de, float tamanho) {
+                  arco(c, raio, largura * 4, 18, de, tamanho);
+                  arco(c, raio, largura * 2, 50, de, tamanho);
+                  arco(c, raio, largura, 255, de, tamanho);
               }
 
-              private void risco(Canvas c, double angulo, float de, float ate, int a) {
-                  float x = (float) Math.cos(angulo), y = (float) Math.sin(angulo);
+              private void linha(Canvas c, float x1, float y1, float x2, float y2, float largura, int a) {
                   p.setStyle(Paint.Style.STROKE);
-                  p.setStrokeWidth(0.8f * u);
+                  p.setStrokeWidth(largura);
                   p.setColor(alfa(a));
-                  c.drawLine(cx + x * de * u, cy + y * de * u,
-                          cx + x * ate * u, cy + y * ate * u, p);
+                  c.drawLine(x1, y1, x2, y2, p);
+              }
+
+              private void risco(Canvas c, double ang, float de, float ate, int a) {
+                  float x = (float) Math.cos(ang), y = (float) Math.sin(ang);
+                  linha(c, cx + x * de * u, cy + y * de * u, cx + x * ate * u, cy + y * ate * u, 0.8f * u, a);
+              }
+
+              private void texto(Canvas c, String t, float x, float y, float tamanho,
+                                 int corTexto, Paint.Align lado) {
+                  p.setStyle(Paint.Style.FILL);
+                  p.setTextAlign(lado);
+                  p.setTextSize(tamanho);
+                  p.setColor(corTexto);
+                  c.drawText(t, x, y, p);
+              }
+
+              private void hexagono(Canvas c, float x, float y, float raio, int a) {
+                  caminho.reset();
+                  for (int i = 0; i <= 6; i++) {
+                      double ang = Math.toRadians(i * 60);
+                      float px = x + (float) Math.cos(ang) * raio, py = y + (float) Math.sin(ang) * raio;
+                      if (i == 0) caminho.moveTo(px, py); else caminho.lineTo(px, py);
+                  }
+                  p.setStyle(Paint.Style.STROKE);
+                  p.setStrokeWidth(d);
+                  p.setColor(alfa(a));
+                  c.drawPath(caminho, p);
+              }
+
+              /** Onda que sai do núcleo quando a tela é tocada. */
+              void onda() {
+                  toque = SystemClock.uptimeMillis();
               }
 
               @Override
               protected void onDraw(Canvas c) {
                   String estado = JarvisService.estado;
                   boolean desligado = estado.equals("DESLIGADO");
+                  boolean mau = JarvisService.ultron;
                   long agora = SystemClock.uptimeMillis();
                   float passo = Math.min(50, agora - antes) / 1000f;
                   antes = agora;
-                  giro = (giro + passo * (estado.equals("PENSANDO") ? 170
-                          : desligado ? 5 : 28)) % 3600;
+                  giro = (giro + passo * (estado.equals("PENSANDO") ? 190 : desligado ? 8 : mau ? 70 : 30)) % 36000;
 
                   float alvo = 0;
                   if (estado.equals("ESCUTANDO")) alvo = JarvisService.nivel;
                   if (estado.equals("FALANDO"))
-                      alvo = (float) Math.abs(Math.sin(agora / 110.0)
-                              * Math.cos(agora / 270.0));
+                      alvo = (float) Math.abs(Math.sin(agora / 110.0) * Math.cos(agora / 270.0));
                   pulso += (alvo - pulso) * 0.3f;
 
-                  boolean mau = JarvisService.ultron;
-                  if (mau) giro = (giro + passo * 60) % 3600;
-                  cor = desligado ? 0xFF3D6A85
-                          : mau ? 0xFFFF3B3B
+                  cor = desligado ? 0xFF3D6A85 : mau ? 0xFFFF3B3B
                           : estado.equals("PENSANDO") ? 0xFF8FA8FF
                           : estado.equals("ESCUTANDO") ? 0xFF4FFFD2 : 0xFF4FE3FF;
-                  cx = getWidth() / 2f;
-                  cy = getHeight() / 2f;
-                  u = Math.min(getWidth(), getHeight()) / 208f;
 
-                  p.setStyle(Paint.Style.FILL);
-                  p.setShader(new RadialGradient(cx, cy, 100 * u,
-                          new int[]{alfa(70), alfa(20), alfa(0)},
+                  int w = getWidth(), h = getHeight();
+                  cx = w / 2f;
+                  cy = h * 0.52f;
+                  u = Math.min(w, h) / 222f;
+                  // sequência de inicialização: o núcleo cresce ao abrir
+                  float boot = Math.min(1, (agora - inicio) / 1200f);
+                  u *= 0.4f + 0.6f * (1 - (1 - boot) * (1 - boot) * (1 - boot));
+
+                  p.setShader(new LinearGradient(0, 0, 0, h,
+                          new int[]{0xFF01040B, mau ? 0xFF22050A : 0xFF06182F, 0xFF01040B},
                           null, Shader.TileMode.CLAMP));
-                  c.drawCircle(cx, cy, 100 * u, p);
+                  p.setStyle(Paint.Style.FILL);
+                  c.drawRect(0, 0, w, h, p);
                   p.setShader(null);
 
-                  if (mau) {
-                      // coroa de lâminas e hexágonos girando ao contrário
-                      for (int i = 0; i < 36; i++) {
-                          double a = Math.toRadians(i * 10 + giro * 0.8);
-                          float ponta = 101 + (i % 3 == 0 ? 3 : 0)
-                                  + 2 * (float) Math.abs(Math.sin(agora / 90.0 + i));
-                          risco(c, a, 94, ponta, 230);
-                      }
-                      hexagono(c, 64, -giro, 120);
-                      hexagono(c, 58, giro * 1.5f, 200);
-                  } else if (!desligado) {
-                      // radar e partículas em órbita
-                      for (int i = 0; i < 24; i++)
-                          arco(c, 65, 9, 90 - i * 3, giro * 3 - i * 3, 3);
-                      p.setStyle(Paint.Style.FILL);
-                      for (int i = 0; i < 18; i++) {
-                          double a = Math.toRadians(i * 47 + giro * (1 + i % 3));
-                          float raio = (84 + (i * 7) % 18) * u;
-                          p.setColor(alfa(90 + (i * 37) % 160));
-                          c.drawCircle(cx + (float) Math.cos(a) * raio,
-                                  cy + (float) Math.sin(a) * raio, (0.7f + i % 3 * 0.5f) * u, p);
+                  // colmeia que acende em ondas
+                  float lado = 26 * d;
+                  for (int col = 0; col * lado * 1.5f < w + lado; col++) {
+                      for (int lin = 0; lin * lado * 1.732f < h + lado; lin++) {
+                          float x = col * lado * 1.5f;
+                          float y = lin * lado * 1.732f + (col % 2) * lado * 0.866f;
+                          double onda = Math.sin(Math.hypot(x - cx, y - cy) / (60 * d) - agora / 600.0);
+                          hexagono(c, x, y, lado, 10 + (int) (28 * Math.max(0, onda)));
                       }
                   }
-                  arco(c, 98, 0.6f, 90, 0, 360);
-                  neon(c, 98, 2.5f, giro, 70);
-                  neon(c, 98, 2.5f, giro + 180, 25);
 
-                  for (int i = 0; i < 120; i++) {
-                      double a = Math.toRadians(i * 3 - giro * 0.3);
-                      risco(c, a, i % 10 == 0 ? 85 : 89, 93, i % 10 == 0 ? 220 : 80);
-                  }
+                  // linha de varredura
+                  float varre = (agora % 4000) / 4000f * h;
+                  for (int i = 0; i < 12; i++)
+                      linha(c, 0, varre - i * 4 * d, w, varre - i * 4 * d, 3 * d, 30 - i * 2);
 
-                  for (int i = 0; i < 3; i++)
-                      neon(c, 79, 3, -giro * 1.4f + i * 120, 62);
-                  for (int i = 0; i < 16; i++)
-                      arco(c, 70, 7, i < 5 ? 190 : 40, giro * 0.6f + i * 7, 5);
-                  arco(c, 70, 0.6f, 90, giro * 0.6f + 120, 220);
-
-                  // barras de voz em círculo
-                  for (int i = 0; i < 72; i++) {
-                      double a = Math.toRadians(i * 5);
-                      float onda = (float) Math.abs(Math.sin(i * 0.7 + agora / 130.0));
-                      risco(c, a, 52, 54 + 11 * pulso * onda, 170);
-                  }
-
-                  float miolo = 43 + 4 * pulso
-                          + (desligado ? 0 : (float) Math.sin(agora / 600.0));
-                  neon(c, miolo, 2.5f, 0, 360);
-                  arco(c, miolo - 6, 0.6f, 120, -giro * 2, 280);
-
+                  // partículas subindo
                   p.setStyle(Paint.Style.FILL);
-                  p.setTextAlign(Paint.Align.CENTER);
+                  for (int i = 0; i < 40; i++) {
+                      float t = (agora / (5000f + i * 130) + i * 0.173f) % 1;
+                      p.setColor(alfa((int) (170 * Math.sin(t * Math.PI))));
+                      c.drawCircle((i * 97.3f % 101) / 101f * w, h * (1 - t), (1 + i % 3) * d * 0.7f, p);
+                  }
+
+                  // cantos do visor
+                  float m = 12 * d, k = 34 * d;
+                  for (int i = 0; i < 4; i++) {
+                      float x = i % 2 == 0 ? m : w - m, y = i < 2 ? m + 24 * d : h - m - 16 * d;
+                      linha(c, x, y, x + (i % 2 == 0 ? k : -k), y, 2 * d, 220);
+                      linha(c, x, y, x, y + (i < 2 ? k : -k), 2 * d, 220);
+                  }
+
+                  // cabeçalho e relógio
+                  Date data = new Date();
+                  Locale br = new Locale("pt", "BR");
+                  p.setTypeface(Typeface.MONOSPACE);
+                  p.setLetterSpacing(0.25f);
+                  texto(c, mau ? "SISTEMA U.L.T.R.O.N" : "SISTEMA J.A.R.V.I.S",
+                          cx, h * 0.10f, 12 * d, cor, Paint.Align.CENTER);
+                  p.setTypeface(Typeface.create("sans-serif-thin", Typeface.NORMAL));
+                  p.setLetterSpacing(0.04f);
+                  texto(c, new SimpleDateFormat("HH:mm", br).format(data),
+                          cx, h * 0.19f, 62 * d, 0xFFFFFFFF, Paint.Align.CENTER);
                   p.setTypeface(Typeface.MONOSPACE);
                   p.setLetterSpacing(0.15f);
-                  p.setColor(0xFFFFFFFF);
-                  p.setTextSize(11 * u);
-                  c.drawText(mau ? "U.L.T.R.O.N" : "J.A.R.V.I.S", cx, cy + u, p);
-                  p.setColor(cor);
-                  p.setTextSize(6 * u);
-                  c.drawText(estado, cx, cy + 14 * u, p);
+                  texto(c, new SimpleDateFormat("EEE, dd MMM", br).format(data).toUpperCase(br),
+                          cx, h * 0.225f, 12 * d, alfa(190), Paint.Align.CENTER);
 
-                  // efeito de troca de modo: ondas de choque e interferência
-                  long desde = agora - JarvisService.mudouEm;
-                  if (JarvisService.mudouEm > 0 && desde < 1600) {
-                      float t = desde / 1600f;
+                  // núcleo
+                  p.setStyle(Paint.Style.FILL);
+                  p.setShader(new RadialGradient(cx, cy, 108 * u,
+                          new int[]{alfa(90), alfa(28), alfa(0)}, null, Shader.TileMode.CLAMP));
+                  c.drawCircle(cx, cy, 108 * u, p);
+                  p.setShader(null);
+
+                  arco(c, 101, 0.6f, 90, 0, 360);
+                  neon(c, 101, 2.5f, giro, 70);
+                  neon(c, 101, 2.5f, giro + 180, 25);
+                  for (int i = 0; i < 120; i++) {
+                      double a = Math.toRadians(i * 3 - giro * 0.3);
+                      float fora = mau && i % 4 == 0
+                              ? 101 + 5 * (float) Math.abs(Math.sin(agora / 90.0 + i)) : 96;
+                      risco(c, a, i % 10 == 0 ? 88 : 92, fora, i % 10 == 0 ? 230 : 80);
+                  }
+                  for (int i = 0; i < 3; i++) neon(c, 82, 3, -giro * 1.4f + i * 120, 62);
+                  for (int i = 0; i < 16; i++)
+                      arco(c, 73, 7, i < 5 ? 190 : 40, giro * 0.6f + i * 7, 5);
+                  arco(c, 73, 0.6f, 90, giro * 0.6f + 120, 220);
+                  for (int i = 0; i < 24; i++) arco(c, 66, 4, 100 - i * 4, giro * 2.5f - i * 3, 3);
+                  for (int i = 0; i < 72; i++) {
+                      float barra = (float) Math.abs(Math.sin(i * 0.7 + agora / 130.0));
+                      risco(c, Math.toRadians(i * 5), 52, 54 + 14 * pulso * barra, 180);
+                  }
+                  float miolo = 43 + 4 * pulso + (desligado ? 0 : (float) Math.sin(agora / 600.0));
+                  neon(c, miolo, 2.5f, 0, 360);
+                  arco(c, miolo - 6, 0.6f, 120, -giro * 2, 280);
+                  for (int i = 0; i < 3; i++) hexagono(c, cx, cy, (30 - i * 3) * u, 50 - i * 12);
+
+                  long desde = agora - Math.max(toque, JarvisService.mudouEm);
+                  if (desde < 1400) {
+                      float t = desde / 1400f;
                       for (int i = 0; i < 3; i++) {
-                          float raio = (t * 1.6f - i * 0.2f) * 110;
-                          if (raio > 0) arco(c, raio, 4, (int) (220 * (1 - t)), 0, 360);
-                      }
-                      p.setStyle(Paint.Style.FILL);
-                      p.setColor(alfa((int) (160 * (1 - t))));
-                      for (int i = 0; i < 14; i++) {
-                          float y = (float) Math.random() * getHeight();
-                          float x = (float) Math.random() * getWidth();
-                          c.drawRect(x, y, x + 60 * u, y + 2 * u, p);
+                          float raio = (t * 1.7f - i * 0.2f) * 130;
+                          if (raio > 0) arco(c, raio, 3, (int) (220 * (1 - t)), 0, 360);
                       }
                   }
-                  postInvalidateDelayed(desligado ? 80 : 16);
+
+                  p.setLetterSpacing(0.15f);
+                  texto(c, mau ? "U.L.T.R.O.N" : "J.A.R.V.I.S", cx, cy + u, 11 * u, 0xFFFFFFFF, Paint.Align.CENTER);
+                  texto(c, estado, cx, cy + 14 * u, 6 * u, cor, Paint.Align.CENTER);
+
+                  // ondas de voz
+                  float base = h * 0.80f;
+                  for (int i = 0; i < 41; i++) {
+                      float x = cx + (i - 20) * 6 * d;
+                      float alt = d + (float) (Math.abs(Math.sin(i * 0.9 + agora / 140.0))
+                              * Math.cos((i - 20) / 14.0)) * pulso * 34 * d;
+                      linha(c, x, base - alt, x, base + alt, 2.5f * d, 210);
+                  }
+
+                  // energia do celular
+                  int bateria = getContext().getSystemService(BatteryManager.class)
+                          .getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY);
+                  float larg = w * 0.6f, x0 = cx - larg / 2, y0 = h * 0.875f;
+                  for (int i = 0; i < 20; i++)
+                      linha(c, x0 + i * larg / 20, y0, x0 + (i + 0.7f) * larg / 20, y0, 7 * d,
+                              i * 5 < bateria ? 230 : 45);
+                  texto(c, "ENERGIA " + bateria + "%", cx, y0 + 22 * d, 11 * d, alfa(200), Paint.Align.CENTER);
+                  texto(c, desligado ? "SEGURE PARA AJUSTES" : "DIGA \"JARVIS\"",
+                          cx, h * 0.945f, 11 * d, alfa(150), Paint.Align.CENTER);
+
+                  postInvalidateDelayed(16);
               }
           }
           EOF
@@ -319,12 +382,26 @@ jobs:
           public class HoloActivity extends Activity {
               private static final String ENDERECO = "https://jarvis.local/holo.html";
               private WebView web;
+              private static HoloActivity aberta;
+
+              /** Comando de voz para o holograma que está aberto. */
+              static boolean comando(String acao) {
+                  HoloActivity h = aberta;
+                  if (h == null || !acao.matches("explodir|montar|proximo|virar|nomes|foto|fechar"))
+                      return false;
+                  h.runOnUiThread(() -> {
+                      if (acao.equals("fechar")) h.finish();
+                      else h.web.evaluateJavascript("window.comando && window.comando('" + acao + "')", null);
+                  });
+                  return true;
+              }
 
               @Override
               protected void onCreate(Bundle state) {
                   super.onCreate(state);
                   getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
                   web = new WebView(this);
+                  aberta = this;
                   web.getSettings().setJavaScriptEnabled(true);
                   web.getSettings().setMediaPlaybackRequiresUserGesture(false);
                   web.addJavascriptInterface(new Ponte(), "Android");
@@ -407,6 +484,7 @@ jobs:
 
               @Override
               protected void onDestroy() {
+                  if (aberta == this) aberta = null;
                   web.destroy();
                   super.onDestroy();
               }
@@ -447,226 +525,177 @@ jobs:
 
           import android.Manifest;
           import android.app.Activity;
+          import android.app.AlertDialog;
           import android.content.Intent;
           import android.content.SharedPreferences;
           import android.content.pm.PackageManager;
           import android.graphics.drawable.GradientDrawable;
-          import android.graphics.Typeface;
           import android.net.Uri;
-          import android.provider.Settings;
           import android.os.Bundle;
-          import android.os.Handler;
-          import android.os.Looper;
-          import android.view.View;
-          import android.text.InputType;
-          import android.os.SystemClock;
+          import android.provider.Settings;
           import android.speech.tts.TextToSpeech;
           import android.speech.tts.Voice;
+          import android.text.InputType;
+          import android.view.Gravity;
+          import android.view.View;
+          import android.widget.EditText;
+          import android.widget.FrameLayout;
+          import android.widget.LinearLayout;
+          import android.widget.TextView;
+          import android.widget.Toast;
+
           import java.util.ArrayList;
           import java.util.Collections;
           import java.util.List;
-          import android.view.Gravity;
-          import android.widget.Button;
-          import android.widget.EditText;
-          import android.widget.LinearLayout;
-          import android.widget.TextClock;
-          import android.widget.TextView;
 
           public class MainActivity extends Activity {
-              private TextView status;
-              private boolean vermelho;
-              private int cor, fundo;
-              private final Handler relogioModo = new Handler(Looper.getMainLooper());
-              private final Runnable vigiar = new Runnable() {
-                  @Override public void run() {
-                      if (vermelho != JarvisService.ultron) {
-                          recreate();
-                          return;
-                      }
-                      relogioModo.postDelayed(this, 200);
-                  }
-              };
-
-              @Override
-              protected void onResume() {
-                  super.onResume();
-                  relogioModo.post(vigiar);
-                  SharedPreferences d = getSharedPreferences("jarvis", MODE_PRIVATE);
-                  if (!d.getString("chave", "").isEmpty() && !d.getBoolean("parado", false)
-                          && JarvisService.estado.equals("DESLIGADO")
-                          && checkSelfPermission(Manifest.permission.RECORD_AUDIO)
-                          == PackageManager.PERMISSION_GRANTED) {
-                      startForegroundService(new Intent(this, JarvisService.class));
-                  }
-              }
-
-              @Override
-              protected void onPause() {
-                  relogioModo.removeCallbacks(vigiar);
-                  super.onPause();
-              }
+              private SharedPreferences dados;
+              private Painel painel;
+              private LinearLayout entrada;
+              private boolean pediuMicrofone, pediuSobrepor;
+              private TextToSpeech amostra;
 
               private int dp(int v) {
                   return (int) (v * getResources().getDisplayMetrics().density);
               }
 
-              private Button botao(String texto, int fundo, int cor) {
-                  Button b = new Button(this);
-                  b.setText(texto);
-                  b.setTextColor(cor);
-                  GradientDrawable forma = new GradientDrawable();
-                  forma.setColor(fundo);
-                  forma.setCornerRadius(dp(8));
-                  b.setTypeface(Typeface.MONOSPACE);
-                  b.setLetterSpacing(0.2f);
-                  forma.setStroke(dp(1), cor);
-                  b.setBackground(forma);
-                  LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, dp(56));
-                  lp.topMargin = dp(12);
-                  b.setLayoutParams(lp);
-                  return b;
-              }
-
               @Override
               protected void onCreate(Bundle state) {
                   super.onCreate(state);
-                  vermelho = JarvisService.ultron;
-                  cor = vermelho ? 0xFFFF3B3B : 0xFF4FE3FF;
-                  fundo = vermelho ? 0xFF120204 : 0xFF040B1C;
-                  getWindow().setStatusBarColor(fundo);
-                  getWindow().setNavigationBarColor(fundo);
-                  SharedPreferences dados = getSharedPreferences("jarvis", MODE_PRIVATE);
-                  boolean temChave = !dados.getString("chave", "").isEmpty();
+                  getWindow().setStatusBarColor(0xFF01040B);
+                  getWindow().setNavigationBarColor(0xFF01040B);
+                  dados = getSharedPreferences("jarvis", MODE_PRIVATE);
+                  pediuSobrepor = dados.getBoolean("pediuSobrepor", false);
 
-                  LinearLayout tela = new LinearLayout(this);
-                  tela.setOrientation(LinearLayout.VERTICAL);
-                  tela.setGravity(Gravity.CENTER_HORIZONTAL);
-                  tela.setPadding(dp(28), dp(20), dp(28), dp(28));
-                  tela.setBackground(new GradientDrawable(
-                          GradientDrawable.Orientation.TOP_BOTTOM,
-                          new int[]{fundo, vermelho ? 0xFF2E0609 : 0xFF07182F, fundo}));
-
-                  Painel painel = new Painel(this);
+                  painel = new Painel(this);
                   painel.setOnClickListener(v -> {
-                      JarvisService.ultron = !JarvisService.ultron;
-                      JarvisService.mudouEm = SystemClock.uptimeMillis();
-                      recreate();
+                      painel.onda();
+                      if (dados.getBoolean("parado", false)) {
+                          dados.edit().putBoolean("parado", false).apply();
+                          preparar();
+                      }
                   });
-                  painel.setLayoutParams(new LinearLayout.LayoutParams(-1, 0, 1));
+                  painel.setOnLongClickListener(v -> {
+                      ajustes();
+                      return true;
+                  });
 
-                  status = new TextView(this);
-                  status.setText(temChave ? "Toque em Ligar e diga: Jarvis"
-                          : "Cole sua chave do Gemini e salve");
-                  status.setTextColor(0xFFBFEFFF);
-                  status.setTextSize(13);
-                  status.setTypeface(Typeface.MONOSPACE);
-                  status.setGravity(Gravity.CENTER);
-
+                  // só aparece na primeira vez, para colar a chave
+                  entrada = new LinearLayout(this);
+                  entrada.setOrientation(LinearLayout.VERTICAL);
+                  entrada.setPadding(dp(20), dp(16), dp(20), dp(16));
+                  GradientDrawable forma = new GradientDrawable();
+                  forma.setColor(0xF0061226);
+                  forma.setStroke(dp(1), 0xFF4FE3FF);
+                  forma.setCornerRadius(dp(8));
+                  entrada.setBackground(forma);
                   EditText campo = new EditText(this);
-                  campo.setHint("Chave de API do Gemini");
+                  campo.setHint("Cole a chave do Gemini aqui");
                   campo.setHintTextColor(0xFF5E8AA3);
                   campo.setTextColor(0xFFFFFFFF);
                   campo.setSingleLine(true);
-                  campo.setInputType(InputType.TYPE_CLASS_TEXT
-                          | InputType.TYPE_TEXT_VARIATION_PASSWORD);
-
-                  Button salvar = botao("Salvar chave", 0x00000000, cor);
-                  TextView trocar = new TextView(this);
-                  trocar.setText("Trocar chave");
-                  trocar.setTextColor(0xFF5E8AA3);
-                  trocar.setGravity(Gravity.CENTER);
-                  trocar.setPadding(0, dp(18), 0, 0);
-
-                  campo.setVisibility(temChave ? View.GONE : View.VISIBLE);
-                  salvar.setVisibility(temChave ? View.GONE : View.VISIBLE);
-                  trocar.setVisibility(temChave ? View.VISIBLE : View.GONE);
-                  trocar.setOnClickListener(v -> {
-                      campo.setVisibility(View.VISIBLE);
-                      salvar.setVisibility(View.VISIBLE);
-                      trocar.setVisibility(View.GONE);
-                  });
+                  campo.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+                  TextView salvar = new TextView(this);
+                  salvar.setText("ATIVAR");
+                  salvar.setTextColor(0xFF4FE3FF);
+                  salvar.setGravity(Gravity.CENTER);
+                  salvar.setPadding(0, dp(12), 0, dp(4));
                   salvar.setOnClickListener(v -> {
                       String chave = campo.getText().toString().trim();
                       if (chave.isEmpty()) return;
-                      dados.edit().putString("chave", chave).apply();
+                      dados.edit().putString("chave", chave).putBoolean("parado", false).apply();
                       campo.setText("");
-                      campo.setVisibility(View.GONE);
-                      salvar.setVisibility(View.GONE);
-                      trocar.setVisibility(View.VISIBLE);
-                      status.setText("Chave salva. Agora toque em Ligar.");
+                      preparar();
                   });
+                  entrada.addView(campo);
+                  entrada.addView(salvar);
 
-                  Button ligar = botao("LIGAR", cor, fundo);
-                  ligar.setOnClickListener(v -> {
-                      dados.edit().putBoolean("parado", false).apply();
-                      ligar();
-                  });
-                  Button desligar = botao("DESLIGAR", 0x00000000, cor);
-                  desligar.setOnClickListener(v -> {
-                      dados.edit().putBoolean("parado", true).apply();
-                      stopService(new Intent(this, JarvisService.class));
-                      status.setText("Jarvis desligado");
-                  });
-
-                  TextView titulo = new TextView(this);
-              titulo.setText(vermelho ? "SISTEMA  U.L.T.R.O.N" : "SISTEMA  J.A.R.V.I.S");
-              titulo.setTextColor(cor);
-              titulo.setTextSize(12);
-              titulo.setTypeface(Typeface.MONOSPACE);
-              titulo.setLetterSpacing(0.3f);
-              titulo.setGravity(Gravity.CENTER);
-              TextClock relogio = new TextClock(this);
-              relogio.setFormat24Hour("HH:mm");
-              relogio.setFormat12Hour("HH:mm");
-              relogio.setTextColor(0xFFFFFFFF);
-              relogio.setTextSize(44);
-              relogio.setTypeface(Typeface.create("sans-serif-thin", Typeface.NORMAL));
-              relogio.setGravity(Gravity.CENTER);
-              TextClock data = new TextClock(this);
-              data.setFormat24Hour("dd/MM/yyyy");
-              data.setFormat12Hour("dd/MM/yyyy");
-              data.setTextColor(0xFF5E8AA3);
-              data.setTypeface(Typeface.MONOSPACE);
-              data.setGravity(Gravity.CENTER);
-              tela.addView(titulo);
-              tela.addView(relogio);
-              tela.addView(data);
-              tela.addView(painel);
-                  tela.addView(status);
-                  tela.addView(campo);
-                  tela.addView(salvar);
-                  tela.addView(ligar);
-                  tela.addView(desligar);
-              Button holo = botao("HOLOGRAMA", 0x00000000, cor);
-              holo.setOnClickListener(v -> startActivity(new Intent(this, HoloActivity.class)));
-              tela.addView(holo);
-              Button trocarVoz = botao("TROCAR VOZ", 0x00000000, cor);
-              trocarVoz.setOnClickListener(v -> proximaVoz(dados));
-              tela.addView(trocarVoz);
-                  tela.addView(trocar);
-                  if (!Settings.canDrawOverlays(this)) {
-                      Button permitir = botao("PERMITIR ALARMES", 0x00000000, cor);
-                      permitir.setOnClickListener(v -> startActivity(new Intent(
-                              Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                              Uri.parse("package:" + getPackageName()))));
-                      tela.addView(permitir);
-                  }
+                  FrameLayout tela = new FrameLayout(this);
+                  tela.addView(painel);
+                  FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(-1, -2, Gravity.CENTER);
+                  lp.setMargins(dp(24), 0, dp(24), 0);
+                  tela.addView(entrada, lp);
                   setContentView(tela);
               }
 
-              private TextToSpeech amostra;
+              @Override
+              protected void onResume() {
+                  super.onResume();
+                  preparar();
+              }
 
-              private void proximaVoz(SharedPreferences dados) {
+              /** Pede o que falta, uma coisa de cada vez, e liga sozinho. */
+              private void preparar() {
+                  boolean temChave = !dados.getString("chave", "").isEmpty();
+                  entrada.setVisibility(temChave ? View.GONE : View.VISIBLE);
+                  if (!temChave) return;
+                  if (checkSelfPermission(Manifest.permission.RECORD_AUDIO)
+                          != PackageManager.PERMISSION_GRANTED) {
+                      if (!pediuMicrofone) {
+                          pediuMicrofone = true;
+                          requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO,
+                                  "android.permission.POST_NOTIFICATIONS"}, 1);
+                      }
+                      return;
+                  }
+                  if (!dados.getBoolean("parado", false)) {
+                      startForegroundService(new Intent(this, JarvisService.class));
+                  }
+                  if (!Settings.canDrawOverlays(this) && !pediuSobrepor) {
+                      pediuSobrepor = true;
+                      dados.edit().putBoolean("pediuSobrepor", true).apply();
+                      new AlertDialog.Builder(this)
+                              .setTitle("Uma permissão, senhor")
+                              .setMessage("Para criar alarmes, abrir apps e mostrar hologramas, ative "
+                                      + "\"Sobrepor a outros apps\".")
+                              .setPositiveButton("Ativar", (a, b) -> startActivity(new Intent(
+                                      Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                      Uri.parse("package:" + getPackageName()))))
+                              .setNegativeButton("Agora não", null)
+                              .show();
+                  }
+              }
+
+              @Override
+              public void onRequestPermissionsResult(int code, String[] perms, int[] results) {
+                  if (checkSelfPermission(Manifest.permission.RECORD_AUDIO)
+                          == PackageManager.PERMISSION_GRANTED) {
+                      preparar();
+                  } else {
+                      Toast.makeText(this, "Preciso da permissão do microfone.", Toast.LENGTH_LONG).show();
+                  }
+              }
+
+              private void ajustes() {
+                  String[] opcoes = {"Trocar voz", "Trocar chave", "Permissão de sobrepor", "Desligar Jarvis"};
+                  new AlertDialog.Builder(this).setTitle("Ajustes").setItems(opcoes, (a, qual) -> {
+                      if (qual == 0) {
+                          proximaVoz();
+                      } else if (qual == 1) {
+                          entrada.setVisibility(View.VISIBLE);
+                      } else if (qual == 2) {
+                          startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                  Uri.parse("package:" + getPackageName())));
+                      } else {
+                          dados.edit().putBoolean("parado", true).apply();
+                          stopService(new Intent(this, JarvisService.class));
+                          Toast.makeText(this, "Desligado. Toque na tela para ligar.",
+                                  Toast.LENGTH_LONG).show();
+                      }
+                  }).show();
+              }
+
+              private void proximaVoz() {
                   if (amostra != null) {
-                      tocarProxima(dados);
+                      tocarProxima();
                       return;
                   }
                   amostra = new TextToSpeech(this, r -> {
-                      if (r == TextToSpeech.SUCCESS) tocarProxima(dados);
+                      if (r == TextToSpeech.SUCCESS) tocarProxima();
                   });
               }
 
-              private void tocarProxima(SharedPreferences dados) {
+              private void tocarProxima() {
                   List<Voice> vozes = new ArrayList<>();
                   if (amostra.getVoices() != null) {
                       for (Voice v : amostra.getVoices()) {
@@ -676,7 +705,7 @@ jobs:
                       }
                   }
                   if (vozes.isEmpty()) {
-                      status.setText("Não achei outras vozes em português.");
+                      Toast.makeText(this, "Não achei outras vozes.", Toast.LENGTH_SHORT).show();
                       return;
                   }
                   Collections.sort(vozes, (a, b) -> a.getName().compareTo(b.getName()));
@@ -689,34 +718,12 @@ jobs:
                   amostra.setVoice(nova);
                   amostra.setPitch(0.9f);
                   amostra.speak("Às suas ordens, senhor.", TextToSpeech.QUEUE_FLUSH, null, "a");
-                  status.setText("Voz " + ((atual + 1) % vozes.size() + 1) + " de " + vozes.size());
               }
 
               @Override
               protected void onDestroy() {
                   if (amostra != null) amostra.shutdown();
                   super.onDestroy();
-              }
-              private void ligar() {
-                  if (checkSelfPermission(Manifest.permission.RECORD_AUDIO)
-                          != PackageManager.PERMISSION_GRANTED) {
-                      requestPermissions(new String[]{
-                              Manifest.permission.RECORD_AUDIO,
-                              "android.permission.POST_NOTIFICATIONS"}, 1);
-                      return;
-                  }
-                  startForegroundService(new Intent(this, JarvisService.class));
-                  status.setText("Espere aparecer OUVINDO e diga: Jarvis");
-              }
-
-              @Override
-              public void onRequestPermissionsResult(int code, String[] perms, int[] results) {
-                  if (checkSelfPermission(Manifest.permission.RECORD_AUDIO)
-                          == PackageManager.PERMISSION_GRANTED) {
-                      ligar();
-                  } else {
-                      status.setText("Preciso da permissão do microfone.");
-                  }
               }
           }
           EOF
@@ -1261,7 +1268,8 @@ jobs:
                           .put(funcao("volume", "Ajusta o volume de mídia em porcentagem.", "porcentagem", "INTEGER"))
                           .put(funcao("abrir_app", "Abre um aplicativo instalado.", "nome", "STRING"))
                           .put(funcao("guardar_fato", "Guarda algo que o usuário pediu para lembrar.", "fato", "STRING"))
-                          .put(funcao("esquecer_tudo", "Apaga o que foi pedido para lembrar.", "confirmar", "BOOLEAN"));
+                          .put(funcao("esquecer_tudo", "Apaga o que foi pedido para lembrar.", "confirmar", "BOOLEAN"))
+                          .put(funcao("comando_holograma", "Controla o holograma aberto. acao: explodir, montar, proximo, virar (câmera), nomes, foto ou fechar.", "acao", "STRING"));
               }
 
               private String criarProjeto(String pedido) throws Exception {
@@ -1319,7 +1327,7 @@ jobs:
 
                           if (!Settings.canDrawOverlays(this)
                                   || getSystemService(android.app.KeyguardManager.class).isKeyguardLocked())
-                              return "Projeto pronto. Desbloqueie e toque em Holograma, senhor.";
+                              return "Projeto pronto. Desbloqueie e diga modo holograma, senhor.";
                           startActivity(new Intent(this, HoloActivity.class).addFlags(
                                   Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP));
                           return "Projeto na tela, senhor.";
@@ -1444,6 +1452,9 @@ jobs:
               private String extras(String nome, JSONObject a) throws Exception {
                   SharedPreferences dados = getSharedPreferences("jarvis", MODE_PRIVATE);
                   switch (nome) {
+                      case "comando_holograma":
+                          return HoloActivity.comando(a.getString("acao"))
+                                  ? "Feito, senhor." : "O holograma não está aberto, senhor.";
                       case "previsao_tempo":
                           return clima(a.getString("cidade"));
                       case "pesquisar":
@@ -1499,14 +1510,14 @@ jobs:
                   if (acao.getString("name").equals("abrir_holograma")) {
                       if (!Settings.canDrawOverlays(this)
                               || getSystemService(android.app.KeyguardManager.class).isKeyguardLocked())
-                          return "Desbloqueie o celular e toque em Holograma no aplicativo, senhor.";
+                          return "Desbloqueie o celular e peça o modo holograma, senhor.";
                       startActivity(new Intent(this, HoloActivity.class)
                               .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
                                   | Intent.FLAG_ACTIVITY_SINGLE_TOP));
                       return "Modo holograma ativado, senhor.";
                   }
                   if (!Settings.canDrawOverlays(this))
-                      return "Abra o aplicativo e toque em Permitir alarmes, senhor.";
+                      return "Abra o aplicativo e permita sobrepor a outros apps, senhor.";
                   JSONObject a = acao.getJSONObject("args");
                   Intent i;
                   String confirmacao;
