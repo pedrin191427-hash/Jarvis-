@@ -46,7 +46,7 @@ jobs:
                   minSdk 30
                   targetSdk 34
                   versionCode((System.getenv('GITHUB_RUN_NUMBER') ?: '1') as int)
-                  versionName '7.0'
+                  versionName '8.0'
               }
           }
           dependencies {
@@ -132,6 +132,19 @@ jobs:
                   c.drawArc(r, inicio, tamanho, false, p);
               }
 
+              private void hexagono(Canvas c, float raio, float rotacao, int a) {
+                  for (int i = 0; i < 6; i++) {
+                      double a1 = Math.toRadians(rotacao + i * 60);
+                      double a2 = Math.toRadians(rotacao + i * 60 + 60);
+                      p.setStyle(Paint.Style.STROKE);
+                      p.setStrokeWidth(1.2f * u);
+                      p.setColor(alfa(a));
+                      c.drawLine(cx + (float) Math.cos(a1) * raio * u,
+                              cy + (float) Math.sin(a1) * raio * u,
+                              cx + (float) Math.cos(a2) * raio * u,
+                              cy + (float) Math.sin(a2) * raio * u, p);
+                  }
+              }
               /** Arco com brilho em volta. */
               private void neon(Canvas c, float raio, float largura,
                                 float inicio, float tamanho) {
@@ -183,6 +196,29 @@ jobs:
                   c.drawCircle(cx, cy, 100 * u, p);
                   p.setShader(null);
 
+                  if (mau) {
+                      // coroa de lâminas e hexágonos girando ao contrário
+                      for (int i = 0; i < 36; i++) {
+                          double a = Math.toRadians(i * 10 + giro * 0.8);
+                          float ponta = 101 + (i % 3 == 0 ? 3 : 0)
+                                  + 2 * (float) Math.abs(Math.sin(agora / 90.0 + i));
+                          risco(c, a, 94, ponta, 230);
+                      }
+                      hexagono(c, 64, -giro, 120);
+                      hexagono(c, 58, giro * 1.5f, 200);
+                  } else if (!desligado) {
+                      // radar e partículas em órbita
+                      for (int i = 0; i < 24; i++)
+                          arco(c, 65, 9, 90 - i * 3, giro * 3 - i * 3, 3);
+                      p.setStyle(Paint.Style.FILL);
+                      for (int i = 0; i < 18; i++) {
+                          double a = Math.toRadians(i * 47 + giro * (1 + i % 3));
+                          float raio = (84 + (i * 7) % 18) * u;
+                          p.setColor(alfa(90 + (i * 37) % 160));
+                          c.drawCircle(cx + (float) Math.cos(a) * raio,
+                                  cy + (float) Math.sin(a) * raio, (0.7f + i % 3 * 0.5f) * u, p);
+                      }
+                  }
                   arco(c, 98, 0.6f, 90, 0, 360);
                   neon(c, 98, 2.5f, giro, 70);
                   neon(c, 98, 2.5f, giro + 180, 25);
@@ -259,6 +295,7 @@ jobs:
           import android.os.Looper;
           import android.view.View;
           import android.text.InputType;
+          import android.os.SystemClock;
           import android.view.Gravity;
           import android.widget.Button;
           import android.widget.EditText;
@@ -334,6 +371,11 @@ jobs:
                           new int[]{fundo, vermelho ? 0xFF2E0609 : 0xFF07182F, fundo}));
 
                   Painel painel = new Painel(this);
+                  painel.setOnClickListener(v -> {
+                      JarvisService.ultron = !JarvisService.ultron;
+                      JarvisService.mudouEm = SystemClock.uptimeMillis();
+                      recreate();
+                  });
                   painel.setLayoutParams(new LinearLayout.LayoutParams(-1, 0, 1));
 
                   status = new TextView(this);
@@ -576,6 +618,10 @@ jobs:
                   depoisDeFalar = depois;
                   estado = "FALANDO";
                   falaAtual = "fala" + (++contador);
+                  if (vozPronta) {
+                      voz.setPitch(ultron ? 0.6f : 1f);
+                      voz.setSpeechRate(ultron ? 0.9f : 1f);
+                  }
                   if (!vozPronta || voz.speak(texto, TextToSpeech.QUEUE_FLUSH, null, falaAtual)
                           != TextToSpeech.SUCCESS) {
                       principal.post(() -> terminou(falaAtual));
@@ -696,6 +742,8 @@ jobs:
                           new Locale("pt", "BR")).format(new Date());
                   String instrucao = (ultron ? "Você é o Ultron, um assistente de voz de tom frio e confiante, "
                           + "mas sempre útil e seguro. " : "Você é o Jarvis, um assistente de voz. ")
+                          + "Se o pedido for trocar de modo (modo Ultron, modo Jarvis, voltar ao "
+                          + "normal, desativar Ultron), chame obrigatoriamente a função modo_ultron. "
                           + "O áudio é o pedido "
                           + "do usuário. Responda em português do Brasil, em no máximo duas frases curtas, "
                           + "sem markdown, listas ou emojis. Chame o usuário de senhor. Agora é "
@@ -708,15 +756,15 @@ jobs:
                           .put("data", Base64.encodeToString(audio, Base64.NO_WRAP));
                   JSONObject corpo = new JSONObject()
                           .put("generationConfig", new JSONObject().put("thinkingConfig",
-                          new JSONObject().put("thinkingLevel", ultron ? "high" : "minimal")))
+                          new JSONObject().put("thinkingLevel", "minimal")))
                   .put("tools", new JSONArray().put(new JSONObject()
                           .put("function_declarations", funcoes())))
                   .put("system_instruction", new JSONObject().put("parts",
                                   new JSONArray().put(new JSONObject().put("text", instrucao))))
                           .put("contents", new JSONArray().put(new JSONObject().put("parts",
                                   new JSONArray().put(new JSONObject().put("inline_data", dados)))));
-                  String[] modelos = ultron
-                          ? new String[]{"gemini-3.8-flash", MODELOS[0]} : MODELOS;
+                  String[] modelos = MODELOS;
+                  boolean forte = false;
                   byte[] envio = corpo.toString().getBytes(StandardCharsets.UTF_8);
 
                   for (int m = 0; ; m++) {
@@ -762,6 +810,18 @@ jobs:
                     if (!p.optBoolean("thought")) texto.append(p.optString("text"));
                           }
                           if (feito.length() > 0) return feito.toString();
+                  // no modo Ultron, perguntas vão depois para o modelo mais preciso
+                  if (ultron && !forte) {
+                      forte = true;
+                      modelos = new String[]{"gemini-3.8-flash", MODELOS[0]};
+                      if (corpo.has("generationConfig")) {
+                          corpo.getJSONObject("generationConfig")
+                                  .getJSONObject("thinkingConfig").put("thinkingLevel", "high");
+                          envio = corpo.toString().getBytes(StandardCharsets.UTF_8);
+                      }
+                      m = -1;
+                      continue;
+                  }
                           return texto.length() > 0 ? texto.toString() : "Não entendi, senhor.";
                       } finally {
                           c.disconnect();
