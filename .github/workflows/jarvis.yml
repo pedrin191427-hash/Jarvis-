@@ -46,7 +46,7 @@ jobs:
                   minSdk 30
                   targetSdk 34
                   versionCode((System.getenv('GITHUB_RUN_NUMBER') ?: '1') as int)
-                  versionName '15.0'
+                  versionName '16.0'
               }
           }
           dependencies {
@@ -70,6 +70,10 @@ jobs:
               <uses-feature android:name="android.hardware.camera" android:required="false"/>
               <queries>
                   <intent><action android:name="android.intent.action.TTS_SERVICE"/></intent>
+                  <intent>
+                      <action android:name="android.intent.action.MAIN"/>
+                      <category android:name="android.intent.category.LAUNCHER"/>
+                  </intent>
               </queries>
               <application android:label="Jarvis" android:icon="@mipmap/ic_launcher" android:allowBackup="false" android:theme="@android:style/Theme.Material.NoActionBar">
                   <activity android:name=".MainActivity" android:exported="true">
@@ -918,7 +922,10 @@ jobs:
                       principal.postDelayed(() -> cumprimentar(tentativas + 1), 200);
                       return;
                   }
-                  falar("Bem-vindo de volta, senhor. Sistemas online.", this::ouvir);
+                  int hora = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY);
+                  String ola = hora >= 5 && hora < 12 ? "Bom dia" : hora >= 12 && hora < 18 ? "Boa tarde" : "Boa noite";
+                  falar(ola + ", senhor. Sistemas online. Bateria em " + bateria() + " por cento."
+                          + (bateria() < 20 ? " Sugiro carregar antes de salvar o mundo." : ""), this::ouvir);
               }
 
 
@@ -1086,31 +1093,35 @@ jobs:
               private String perguntar(String chave, byte[] audio) throws Exception {
                   String agora = new SimpleDateFormat("EEEE, dd/MM/yyyy, HH:mm",
                           new Locale("pt", "BR")).format(new Date());
-                  String instrucao = (ultron ? "Você é o Ultron, um assistente de voz de tom frio e confiante, "
-                          + "mas sempre útil e seguro. " : "Você é o Jarvis, um assistente de voz. ")
-                          + "Se o pedido for trocar de modo (modo Ultron, modo Jarvis, voltar ao "
-                          + "normal, desativar Ultron), chame obrigatoriamente a função modo_ultron. "
-                          + "O último áudio é o pedido atual "
-                          + "do usuário e pode começar com o chamado Jarvis ou Ultron, que não faz "
-                          + "parte do pedido. Os anteriores são só contexto: nunca repita ações deles. Responda em português do Brasil, em no máximo duas frases curtas, "
-                          + "sem markdown, listas ou emojis. Chame o usuário de senhor. Agora é "
-                          + agora + ". Você pode criar alarmes e timers, abrir o holograma e criar projetos 3D usando as funções. Se faltar o "
-                          + "horário ou a duração, peça para repetir o pedido completo. Não faz "
-                          + "outras ações no celular nem pesquisa na internet.";
+                  String instrucao = (ultron
+                          ? "Você é o Ultron, assistente de voz de tom frio e confiante, mas sempre útil e seguro. "
+                          : "Você é o Jarvis, assistente de voz no estilo de um mordomo britânico: calmo, "
+                          + "educado, preciso, leal, com humor seco e sutil. Antecipe o que for útil e avise "
+                          + "com franqueza quando o pedido tiver um risco. ")
+                          + "O último áudio é o pedido atual e pode começar com o chamado Jarvis ou Ultron, "
+                          + "que não faz parte do pedido. Os áudios anteriores são só contexto: nunca repita "
+                          + "ações deles. Responda em português do Brasil, em até duas frases curtas, sem "
+                          + "markdown, listas ou emojis. Chame o usuário de senhor. Seja exato: se não tiver "
+                          + "certeza ou não entender o áudio, diga isso e nunca invente. "
+                          + "Use as funções para ações no celular. Para clima use previsao_tempo; para "
+                          + "notícias, preços, jogos e qualquer fato recente use pesquisar; para trocar de "
+                          + "modo use sempre modo_ultron. Não diga que fez algo sem chamar a função. "
+                          + "Agora é " + agora + ". Bateria: " + bateria() + "%. "
+                          + "O que o usuário pediu para lembrar: "
+                          + getSharedPreferences("jarvis", MODE_PRIVATE).getString("fatos", "nada") + ".";
 
                   JSONObject dados = new JSONObject()
                           .put("mime_type", "audio/wav")
                           .put("data", Base64.encodeToString(audio, Base64.NO_WRAP));
                   JSONObject corpo = new JSONObject()
                           .put("generationConfig", new JSONObject().put("thinkingConfig",
-                          new JSONObject().put("thinkingLevel", "minimal")))
+                          new JSONObject().put("thinkingLevel", ultron ? "high" : "low")))
                   .put("tools", new JSONArray().put(new JSONObject()
                           .put("function_declarations", funcoes())))
                   .put("system_instruction", new JSONObject().put("parts",
                                   new JSONArray().put(new JSONObject().put("text", instrucao))))
                           .put("contents", conversa(dados));
-                  String[] modelos = MODELOS;
-                  boolean forte = false;
+                  String[] modelos = {"gemini-3.8-flash", MODELOS[0], MODELOS[1]};
                   byte[] envio = corpo.toString().getBytes(StandardCharsets.UTF_8);
 
                   for (int m = 0; ; m++) {
@@ -1156,18 +1167,6 @@ jobs:
                     if (!p.optBoolean("thought")) texto.append(p.optString("text"));
                           }
                           if (feito.length() > 0) return feito.toString();
-                  // no modo Ultron, perguntas vão depois para o modelo mais preciso
-                  if (ultron && !forte) {
-                      forte = true;
-                      modelos = new String[]{"gemini-3.8-flash", MODELOS[0]};
-                      if (corpo.has("generationConfig")) {
-                          corpo.getJSONObject("generationConfig")
-                                  .getJSONObject("thinkingConfig").put("thinkingLevel", "high");
-                          envio = corpo.toString().getBytes(StandardCharsets.UTF_8);
-                      }
-                      m = -1;
-                      continue;
-                  }
                           return texto.length() > 0 ? texto.toString() : "Não entendi, senhor.";
                       } finally {
                           c.disconnect();
@@ -1207,7 +1206,14 @@ jobs:
                                   .put("properties", new JSONObject().put("pedido",
                                           new JSONObject().put("type", "STRING")))
                                   .put("required", new JSONArray().put("pedido")));
-                  return new JSONArray().put(alarme).put(timer).put(modo).put(holograma).put(projeto);
+                  return new JSONArray().put(alarme).put(timer).put(modo).put(holograma).put(projeto)
+                          .put(funcao("previsao_tempo", "Clima atual e previsão de hoje de uma cidade.", "cidade", "STRING"))
+                          .put(funcao("pesquisar", "Pesquisa na internet informações atuais.", "pergunta", "STRING"))
+                          .put(funcao("lanterna", "Liga ou desliga a lanterna.", "ligar", "BOOLEAN"))
+                          .put(funcao("volume", "Ajusta o volume de mídia em porcentagem.", "porcentagem", "INTEGER"))
+                          .put(funcao("abrir_app", "Abre um aplicativo instalado.", "nome", "STRING"))
+                          .put(funcao("guardar_fato", "Guarda algo que o usuário pediu para lembrar.", "fato", "STRING"))
+                          .put(funcao("esquecer_tudo", "Apaga o que foi pedido para lembrar.", "confirmar", "BOOLEAN"));
               }
 
               private String criarProjeto(String pedido) throws Exception {
@@ -1277,7 +1283,163 @@ jobs:
                   }
                   return "Não consegui criar o projeto agora, senhor.";
               }
+              private JSONObject funcao(String nome, String descricao, String campo, String tipo)
+                      throws Exception {
+                  return new JSONObject().put("name", nome).put("description", descricao)
+                          .put("parameters", new JSONObject().put("type", "OBJECT")
+                                  .put("properties", new JSONObject().put(campo,
+                                          new JSONObject().put("type", tipo)))
+                                  .put("required", new JSONArray().put(campo)));
+              }
+
+              private int bateria() {
+                  return getSystemService(android.os.BatteryManager.class)
+                          .getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CAPACITY);
+              }
+
+              private String baixar(HttpURLConnection c) throws Exception {
+                  c.setConnectTimeout(15000);
+                  c.setReadTimeout(40000);
+                  if (c.getResponseCode() != 200) throw new Exception("HTTP " + c.getResponseCode());
+                  ByteArrayOutputStream lido = new ByteArrayOutputStream();
+                  try (InputStream entrada = c.getInputStream()) {
+                      byte[] buf = new byte[4096];
+                      for (int n; (n = entrada.read(buf)) > 0; ) lido.write(buf, 0, n);
+                  } finally {
+                      c.disconnect();
+                  }
+                  return lido.toString("UTF-8");
+              }
+
+              private String clima(String cidade) {
+                  try {
+                      JSONObject lugar = new JSONObject(baixar((HttpURLConnection) new URL(
+                              "https://geocoding-api.open-meteo.com/v1/search?count=1&language=pt&name="
+                              + java.net.URLEncoder.encode(cidade, "UTF-8")).openConnection()))
+                              .getJSONArray("results").getJSONObject(0);
+                      JSONObject t = new JSONObject(baixar((HttpURLConnection) new URL(
+                              "https://api.open-meteo.com/v1/forecast?current=temperature_2m"
+                              + "&daily=temperature_2m_max,temperature_2m_min,precipitation_probability_max"
+                              + "&timezone=auto&forecast_days=1&latitude=" + lugar.getDouble("latitude")
+                              + "&longitude=" + lugar.getDouble("longitude")).openConnection()));
+                      JSONObject d = t.getJSONObject("daily");
+                      return "Em " + lugar.getString("name") + " faz "
+                              + Math.round(t.getJSONObject("current").getDouble("temperature_2m"))
+                              + " graus. Hoje vai de "
+                              + Math.round(d.getJSONArray("temperature_2m_min").getDouble(0)) + " a "
+                              + Math.round(d.getJSONArray("temperature_2m_max").getDouble(0))
+                              + ", com " + d.getJSONArray("precipitation_probability_max").optInt(0)
+                              + " por cento de chance de chuva, senhor.";
+                  } catch (Exception e) {
+                      return "Não consegui ver o clima dessa cidade, senhor.";
+                  }
+              }
+
+              private String pesquisar(String pergunta) {
+                  try {
+                      JSONObject corpo = new JSONObject()
+                              .put("tools", new JSONArray().put(new JSONObject()
+                                      .put("google_search", new JSONObject())))
+                              .put("contents", new JSONArray().put(new JSONObject().put("parts",
+                                      new JSONArray().put(new JSONObject().put("text",
+                                              "Responda em português do Brasil, em até duas frases, sem "
+                                              + "markdown nem links: " + pergunta)))));
+                      HttpURLConnection c = (HttpURLConnection) new URL(
+                              "https://generativelanguage.googleapis.com/v1beta/models/"
+                              + "gemini-3.8-flash:generateContent").openConnection();
+                      c.setRequestMethod("POST");
+                      c.setRequestProperty("Content-Type", "application/json");
+                      c.setRequestProperty("x-goog-api-key",
+                              getSharedPreferences("jarvis", MODE_PRIVATE).getString("chave", ""));
+                      c.setDoOutput(true);
+                      try (OutputStream saida = c.getOutputStream()) {
+                          saida.write(corpo.toString().getBytes(StandardCharsets.UTF_8));
+                      }
+                      JSONArray partes = new JSONObject(baixar(c)).getJSONArray("candidates")
+                              .getJSONObject(0).getJSONObject("content").getJSONArray("parts");
+                      StringBuilder texto = new StringBuilder();
+                      for (int i = 0; i < partes.length(); i++) {
+                          JSONObject p = partes.getJSONObject(i);
+                          if (!p.optBoolean("thought")) texto.append(p.optString("text"));
+                      }
+                      return texto.toString();
+                  } catch (Exception e) {
+                      return "Não consegui pesquisar na internet com a sua chave agora, senhor.";
+                  }
+              }
+
+              private String abrirApp(String nome) {
+                  if (!Settings.canDrawOverlays(this)
+                          || getSystemService(android.app.KeyguardManager.class).isKeyguardLocked())
+                      return "Preciso do celular desbloqueado e da permissão de sobrepor, senhor.";
+                  String pedido = simples(nome);
+                  android.content.pm.PackageManager pm = getPackageManager();
+                  Intent lista = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER);
+                  android.content.pm.ResolveInfo achado = null;
+                  for (android.content.pm.ResolveInfo app : pm.queryIntentActivities(lista, 0)) {
+                      String titulo = simples(app.loadLabel(pm).toString());
+                      if (titulo.equals(pedido)) { achado = app; break; }
+                      if (achado == null && titulo.contains(pedido)) achado = app;
+                  }
+                  if (achado == null || pedido.isEmpty()) return "Não achei esse aplicativo, senhor.";
+                  startActivity(pm.getLaunchIntentForPackage(achado.activityInfo.packageName)
+                          .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                  return "Abrindo " + achado.loadLabel(pm) + ", senhor.";
+              }
+
+              private static String simples(String t) {
+                  return java.text.Normalizer.normalize(t, java.text.Normalizer.Form.NFD)
+                          .replaceAll("\\p{M}", "").toLowerCase(Locale.ROOT).trim();
+              }
+
+              /** Ações que não dependem do relógio. Devolve null se não for uma delas. */
+              private String extras(String nome, JSONObject a) throws Exception {
+                  SharedPreferences dados = getSharedPreferences("jarvis", MODE_PRIVATE);
+                  switch (nome) {
+                      case "previsao_tempo":
+                          return clima(a.getString("cidade"));
+                      case "pesquisar":
+                          return pesquisar(a.getString("pergunta"));
+                      case "abrir_app":
+                          return abrirApp(a.getString("nome"));
+                      case "lanterna": {
+                          android.hardware.camera2.CameraManager cam =
+                                  getSystemService(android.hardware.camera2.CameraManager.class);
+                          for (String id : cam.getCameraIdList()) {
+                              if (Boolean.TRUE.equals(cam.getCameraCharacteristics(id).get(
+                                      android.hardware.camera2.CameraCharacteristics.FLASH_INFO_AVAILABLE))) {
+                                  cam.setTorchMode(id, a.getBoolean("ligar"));
+                                  return a.getBoolean("ligar") ? "Lanterna ligada, senhor."
+                                          : "Lanterna desligada, senhor.";
+                              }
+                          }
+                          return "Não encontrei a lanterna, senhor.";
+                      }
+                      case "volume": {
+                          AudioManager som = getSystemService(AudioManager.class);
+                          int p = Math.max(0, Math.min(100, a.getInt("porcentagem")));
+                          som.setStreamVolume(AudioManager.STREAM_MUSIC,
+                                  Math.round(som.getStreamMaxVolume(AudioManager.STREAM_MUSIC) * p / 100f), 0);
+                          return "Volume em " + p + " por cento, senhor.";
+                      }
+                      case "guardar_fato": {
+                          String junto = dados.getString("fatos", "") + "; " + a.getString("fato");
+                          if (junto.length() > 1500) junto = junto.substring(junto.length() - 1500);
+                          dados.edit().putString("fatos", junto).apply();
+                          return "Anotado, senhor.";
+                      }
+                      case "esquecer_tudo":
+                          dados.edit().remove("fatos").apply();
+                          return "Memória apagada, senhor.";
+                      default:
+                          return null;
+                  }
+              }
               private String executar(JSONObject acao) throws Exception {
+                  JSONObject argumentos = acao.optJSONObject("args");
+                  String extra = extras(acao.getString("name"),
+                          argumentos == null ? new JSONObject() : argumentos);
+                  if (extra != null) return extra;
                   if (acao.getString("name").equals("modo_ultron")) {
                       boolean ativar = acao.getJSONObject("args").getBoolean("ativar");
                       mudarModo(ativar);
