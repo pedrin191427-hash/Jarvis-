@@ -46,7 +46,7 @@ jobs:
                   minSdk 30
                   targetSdk 34
                   versionCode((System.getenv('GITHUB_RUN_NUMBER') ?: '1') as int)
-                  versionName '20.0'
+                  versionName '21.0'
               }
           }
           dependencies {
@@ -84,6 +84,9 @@ jobs:
                       </intent-filter>
                   </activity>
                   <activity android:name=".HoloActivity" android:exported="false" android:launchMode="singleTop"
+                      android:configChanges="orientation|screenSize|screenLayout|keyboardHidden"/>
+                  <activity android:name=".OlhosActivity" android:exported="false"
+                      android:launchMode="singleTop"
                       android:configChanges="orientation|screenSize|screenLayout|keyboardHidden"/>
                   <service android:name=".Musica" android:exported="true"
                       android:label="Jarvis música"
@@ -212,6 +215,40 @@ jobs:
                   toque = SystemClock.uptimeMillis();
               }
 
+              /** Protocolo Stark: placas hexagonais chegam voando e formam um escudo. */
+              private void armadura(Canvas c, long agora, int w, int h) {
+                  long t = agora - Protocolos.armaduraEm;
+                  if (Protocolos.armaduraEm == 0 || t < 0 || t > 7000) return;
+                  p.setStyle(Paint.Style.FILL);
+                  p.setColor(0xE601040B);
+                  c.drawRect(0, 0, w, h, p);
+                  float raio = w / 13f;
+                  int n = 0, total = 37;
+                  for (int q = -3; q <= 3; q++) {
+                      for (int s = Math.max(-3, -q - 3); s <= Math.min(3, -q + 3); s++, n++) {
+                          float ax = w / 2f + raio * 1.55f * q;
+                          float ay = h * 0.45f + raio * 1.79f * (s + q / 2f);
+                          float k = Math.max(0, Math.min(1, (t - n * 90) / 700f));
+                          if (k == 0) continue;
+                          float falta = (1 - k) * (1 - k);
+                          float x = ax + (float) Math.cos(n * 2.4) * w * falta;
+                          float y = ay + (float) Math.sin(n * 2.4) * h * falta;
+                          hexagono(c, x, y, raio * 0.92f, (int) (255 * k));
+                          hexagono(c, x, y, raio * (0.4f + 0.3f * falta), (int) (150 * k));
+                      }
+                  }
+                  int pronto = (int) Math.min(100, t / 45);
+                  texto(c, "PROTOCOLO STARK", w / 2f, h * 0.12f, 18 * d, cor, Paint.Align.CENTER);
+                  texto(c, "ARMADURA " + pronto + "%", w / 2f, h * 0.80f, 22 * d,
+                          0xFFFFFFFF, Paint.Align.CENTER);
+                  String[] itens = {"ENERGIA", "SENSORES", "PROPULSORES", "SISTEMAS"};
+                  for (int i = 0; i < itens.length; i++) {
+                      if (t > 1200 + i * 800) texto(c, itens[i] + " ... OK", w / 2f,
+                              h * 0.84f + i * 18 * d, 12 * d, alfa(220), Paint.Align.CENTER);
+                  }
+                  linha(c, w * 0.15f, h * 0.815f, w * (0.15f + 0.7f * pronto / 100f), h * 0.815f, 5 * d, 255);
+              }
+
               @Override
               protected void onDraw(Canvas c) {
                   String estado = JarvisService.estado;
@@ -228,7 +265,10 @@ jobs:
                       alvo = (float) Math.abs(Math.sin(agora / 110.0) * Math.cos(agora / 270.0));
                   pulso += (alvo - pulso) * 0.3f;
 
-                  cor = desligado ? 0xFF3D6A85 : mau ? 0xFFFF3B3B
+                  boolean festa = agora < Protocolos.festaAte;
+                  cor = festa ? android.graphics.Color.HSVToColor(
+                                  new float[]{(agora / 8f) % 360, 0.85f, 1f})
+                          : desligado ? 0xFF3D6A85 : mau ? 0xFFFF3B3B
                           : estado.equals("PENSANDO") ? 0xFF8FA8FF
                           : estado.equals("ESCUTANDO") ? 0xFF4FFFD2 : 0xFF4FE3FF;
 
@@ -358,12 +398,15 @@ jobs:
                   texto(c, desligado ? "SEGURE PARA AJUSTES" : "DIGA \"JARVIS\"",
                           cx, h * 0.945f, 11 * d, alfa(150), Paint.Align.CENTER);
 
+                  armadura(c, agora, w, h);
                   postInvalidateDelayed(16);
               }
           }
           EOF
 
           cp holo.html app/src/main/assets/holo.html
+          cp olhos.html app/src/main/assets/olhos.html
+          cp extra/*.java app/src/main/java/com/meu/jarvis/
           cat > app/src/main/java/com/meu/jarvis/HoloActivity.java <<'EOF'
           package com.meu.jarvis;
 
@@ -590,6 +633,7 @@ jobs:
                   painel = new Painel(this);
                   painel.setOnClickListener(v -> {
                       painel.onda();
+                      Protocolos.parar(this);
                       if (dados.getBoolean("parado", false)) {
                           dados.edit().putBoolean("parado", false).apply();
                           preparar();
@@ -820,12 +864,17 @@ jobs:
               private boolean ocupado;
               private Runnable depoisDeFalar;
               private String falaAtual;
+              static volatile JarvisService instancia;
+              private String tradutor = "";
+              private String perguntaVisao = "";
+              private boolean holoVisao, lanternaGesto;
               private int contador;
 
               @Override
               public int onStartCommand(Intent intent, int flags, int id) {
                   if (iniciado) return START_NOT_STICKY;
                   iniciado = true;
+                  instancia = this;
 
                   NotificationManager nm = getSystemService(NotificationManager.class);
                   nm.createNotificationChannel(new NotificationChannel(
@@ -912,12 +961,27 @@ jobs:
                       double ruido = 250;
                       int quieto = 0;
                       boolean dormindo = false;
+                  int quadro = 0, palmaEm = -100;
+                  double volumeAntes = 0;
                       while (!encerrado && escuta == minha) {
                           short[] pedaco = ler(microfone);
                           antes.add(pedaco);
                           if (antes.size() > 20) antes.removeFirst();
                           double v = volume(pedaco);
-                          ruido = v < ruido ? Math.max(80, v) : ruido * 1.01;
+                      // duas batidas secas e fortes, entre 0,2 e 0,8 segundo
+                      quadro++;
+                      if (v > Math.max(ruido * 6, 3000) && v > volumeAntes * 3) {
+                          int intervalo = quadro - palmaEm;
+                          if (intervalo >= 2 && intervalo <= 8) {
+                              ocupado = true;
+                              microfone.stop();
+                              principal.post(() -> falar("Sim?", this::escutarPergunta));
+                              return;
+                          }
+                          palmaEm = quadro;
+                      }
+                      volumeAntes = v;
+                      ruido = v < ruido ? Math.max(80, v) : ruido * 1.01;
                           ruido = Math.min(ruido, 1500);
                           quieto = v > Math.max(ruido * 1.8, 250) ? 0 : quieto + 1;
                           // economia de bateria: em silêncio, o reconhecimento descansa
@@ -1006,15 +1070,111 @@ jobs:
               }
 
 
+              /** Fala um aviso fora de uma conversa, assim que estiver livre. */
+              void anunciar(String texto) {
+                  principal.post(() -> {
+                      if (encerrado) return;
+                      if (ocupado) {
+                          principal.postDelayed(() -> anunciar(texto), 700);
+                          return;
+                      }
+                      ocupado = true;
+                      escuta++;
+                      falar(texto, this::ouvir);
+                  });
+              }
+
+              void gesto(String nome) {
+                  if (nome.equals("lanterna")) {
+                      lanternaGesto = !lanternaGesto;
+                      Protocolos.lanterna(this, lanternaGesto);
+                  } else {
+                      controlarMusica(nome);
+                  }
+              }
+
+              /** Recebe a foto tirada pelos "olhos" e responde sobre ela. */
+              void analisar(String foto) {
+                  String pergunta = perguntaVisao;
+                  boolean holo = holoVisao;
+                  new Thread(() -> {
+                      try {
+                          String ordem = holo
+                                  ? "Descreva em até 60 palavras o objeto principal da foto, com formas, "
+                                  + "partes e cores, para ser modelado em 3D."
+                                  : "Você é o Jarvis. Responda em português do Brasil, em até três frases, "
+                                  + "sem markdown, chamando o usuário de senhor. Se houver contas, confira "
+                                  + "cada número. Se não der para ver direito, diga. Pedido: " + pergunta;
+                          JSONArray partes = new JSONArray()
+                                  .put(new JSONObject().put("inline_data", new JSONObject()
+                                          .put("mime_type", "image/jpeg").put("data", foto)))
+                                  .put(new JSONObject().put("text", ordem));
+                          String resposta = gerar(new JSONObject().put("contents",
+                                  new JSONArray().put(new JSONObject().put("parts", partes))));
+                          anunciar(holo ? criarProjeto(resposta) : resposta);
+                      } catch (Exception e) {
+                          anunciar("Não consegui analisar a imagem, senhor.");
+                      }
+                  }).start();
+              }
+
+              private String gerar(JSONObject corpo) throws Exception {
+                  Exception ultimo = null;
+                  for (String modelo : new String[]{"gemini-3.8-flash", MODELOS[0]}) {
+                      try {
+                          HttpURLConnection c = (HttpURLConnection) new URL(
+                                  "https://generativelanguage.googleapis.com/v1beta/models/"
+                                  + modelo + ":generateContent").openConnection();
+                          c.setRequestMethod("POST");
+                          c.setRequestProperty("Content-Type", "application/json");
+                          c.setRequestProperty("x-goog-api-key",
+                                  getSharedPreferences("jarvis", MODE_PRIVATE).getString("chave", ""));
+                          c.setDoOutput(true);
+                          try (OutputStream saida = c.getOutputStream()) {
+                              saida.write(corpo.toString().getBytes(StandardCharsets.UTF_8));
+                          }
+                          JSONArray partes = new JSONObject(baixar(c)).getJSONArray("candidates")
+                                  .getJSONObject(0).getJSONObject("content").getJSONArray("parts");
+                          StringBuilder texto = new StringBuilder();
+                          for (int i = 0; i < partes.length(); i++) {
+                              JSONObject p = partes.getJSONObject(i);
+                              if (!p.optBoolean("thought")) texto.append(p.optString("text"));
+                          }
+                          return texto.toString();
+                      } catch (Exception e) {
+                          ultimo = e;
+                      }
+                  }
+                  throw ultimo;
+              }
+
+              private String abrirCamera(boolean gestos) {
+                  if (!Settings.canDrawOverlays(this)
+                          || getSystemService(android.app.KeyguardManager.class).isKeyguardLocked())
+                      return "Para usar a câmera preciso do celular desbloqueado, senhor.";
+                  startActivity(new Intent(this, OlhosActivity.class).putExtra("gestos", gestos)
+                          .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP));
+                  return gestos ? "Controle por gestos ativado, senhor." : "Olhando, senhor.";
+              }
+
               private void falar(String texto, Runnable depois) {
                   if (encerrado) return;
                   depoisDeFalar = depois;
                   estado = "FALANDO";
                   falaAtual = "fala" + (++contador);
+                  String idioma = "";
+                  String limpo = texto.trim();
+                  if (limpo.matches("(?s)\\[[a-z]{2}\\].*")) {
+                      idioma = limpo.substring(1, 3);
+                      limpo = limpo.substring(4).trim();
+                  }
+                  final String fala = limpo;
+                  if (vozPronta) voz.setLanguage(idioma.isEmpty()
+                          ? new Locale("pt", "BR") : new Locale(idioma));
                   if (vozPronta) {
                       String nome = getSharedPreferences("jarvis", MODE_PRIVATE)
                               .getString("voz", "");
-                      if (!nome.isEmpty() && voz.getVoices() != null) {
+                      if (idioma.isEmpty() && !nome.isEmpty() && voz.getVoices() != null) {
                           for (android.speech.tts.Voice v : voz.getVoices()) {
                               if (v.getName().equals(nome)) voz.setVoice(v);
                           }
@@ -1022,7 +1182,7 @@ jobs:
                       voz.setPitch(ultron ? 0.6f : 0.9f);
                       voz.setSpeechRate(ultron ? 0.9f : 1f);
                   }
-                  if (!vozPronta || voz.speak(texto, TextToSpeech.QUEUE_FLUSH, null, falaAtual)
+                  if (!vozPronta || voz.speak(fala, TextToSpeech.QUEUE_FLUSH, null, falaAtual)
                           != TextToSpeech.SUCCESS) {
                       principal.post(() -> terminou(falaAtual));
                   }
@@ -1083,13 +1243,13 @@ jobs:
 
               private synchronized void lembrar(byte[] audio, String resposta) {
                   memoria.add(new String[]{Base64.encodeToString(audio, Base64.NO_WRAP), resposta});
-                  while (memoria.size() > 4) memoria.removeFirst();
+                  while (memoria.size() > 8) memoria.removeFirst();
                   ultimaConversa = SystemClock.elapsedRealtime();
               }
 
               /** As conversas dos últimos 5 minutos seguidas do pedido novo. */
               private synchronized JSONArray conversa(JSONObject novo) throws Exception {
-                  if (SystemClock.elapsedRealtime() - ultimaConversa > 300000) memoria.clear();
+                  if (SystemClock.elapsedRealtime() - ultimaConversa > 900000) memoria.clear();
                   JSONArray lista = new JSONArray();
                   for (String[] m : memoria) {
                       JSONObject audio = new JSONObject().put("mime_type", "audio/wav").put("data", m[0]);
@@ -1184,6 +1344,14 @@ jobs:
                           + "notícias, preços, jogos e qualquer fato recente use pesquisar; para trocar de "
                           + "modo use sempre modo_ultron. Não diga que fez algo sem chamar a função. "
                           + "Agora é " + agora + ". Bateria: " + bateria() + "%. "
+                          + "Se pedirem estudo ou quiz, faça uma pergunta por vez, corrija e diga o "
+                          + "placar em cada resposta. Se pedirem uma história ou aventura, narre um "
+                          + "trecho curto e ofereça duas escolhas; para mostrar um monstro use "
+                          + "criar_projeto. Nesses dois casos pode passar de duas frases. "
+                          + (tradutor.isEmpty() ? "" : "MODO TRADUTOR LIGADO: se o áudio estiver em "
+                          + "português, responda só com a tradução para o idioma " + tradutor
+                          + ", começando com [" + tradutor + "]. Se estiver nesse idioma, responda só "
+                          + "com a tradução em português. Para sair, chame modo_tradutor. ")
                           + "O que o usuário pediu para lembrar: "
                           + getSharedPreferences("jarvis", MODE_PRIVATE).getString("fatos", "nada") + ".";
 
@@ -1292,6 +1460,14 @@ jobs:
                           .put(funcao("guardar_fato", "Guarda algo que o usuário pediu para lembrar.", "fato", "STRING"))
                           .put(funcao("tocar_musica", "Toca no Spotify uma música, artista ou playlist.", "busca", "STRING"))
                           .put(funcao("controlar_musica", "Controla a música que está tocando. acao: pausar, continuar, proxima ou anterior.", "acao", "STRING"))
+                          .put(completa("protocolo", "Executa um protocolo. nome: boa_noite, bom_dia, cade_voce (achar o celular), festa, guardiao (alarme se mexerem), treino, serie_feita, stark, ceu (lua e chuva) ou parar.",
+                                  "{'nome':'STRING','cidade':'STRING','hora':'INTEGER','minuto':'INTEGER','series':'INTEGER','descanso':'INTEGER'}", "nome"))
+                          .put(completa("olhar", "Usa a câmera para ver o que o usuário aponta (o que é isso, quanto dá essa conta). holograma=true para montar um holograma do que vir.",
+                                  "{'pergunta':'STRING','holograma':'BOOLEAN'}", "pergunta"))
+                          .put(completa("gestos", "Liga ou desliga o controle por gestos com a mão.",
+                                  "{'ativar':'BOOLEAN'}", "ativar"))
+                          .put(completa("modo_tradutor", "Liga ou desliga o modo tradutor. idioma em código de duas letras, ex: en, es.",
+                                  "{'ativar':'BOOLEAN','idioma':'STRING'}", "ativar"))
                           .put(funcao("esquecer_tudo", "Apaga o que foi pedido para lembrar.", "confirmar", "BOOLEAN"))
                           .put(funcao("comando_holograma", "Controla o holograma aberto. acao: explodir, montar, proximo, virar (câmera), nomes, foto ou fechar.", "acao", "STRING"));
               }
@@ -1363,6 +1539,20 @@ jobs:
                   }
                   return "Não consegui criar o projeto agora, senhor.";
               }
+              private JSONObject completa(String nome, String descricao, String campos,
+                                         String obrigatorio) throws Exception {
+                  JSONObject tipos = new JSONObject(campos), props = new JSONObject();
+                  java.util.Iterator<String> chaves = tipos.keys();
+                  while (chaves.hasNext()) {
+                      String chave = chaves.next();
+                      props.put(chave, new JSONObject().put("type", tipos.getString(chave)));
+                  }
+                  return new JSONObject().put("name", nome).put("description", descricao)
+                          .put("parameters", new JSONObject().put("type", "OBJECT")
+                                  .put("properties", props)
+                                  .put("required", new JSONArray().put(obrigatorio)));
+              }
+
               private JSONObject funcao(String nome, String descricao, String campo, String tipo)
                       throws Exception {
                   return new JSONObject().put("name", nome).put("description", descricao)
@@ -1372,7 +1562,7 @@ jobs:
                                   .put("required", new JSONArray().put(campo)));
               }
 
-              private int bateria() {
+              int bateria() {
                   return getSystemService(android.os.BatteryManager.class)
                           .getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CAPACITY);
               }
@@ -1391,7 +1581,7 @@ jobs:
                   return lido.toString("UTF-8");
               }
 
-              private String clima(String cidade) {
+              String clima(String cidade) {
                   try {
                       JSONObject lugar = new JSONObject(baixar((HttpURLConnection) new URL(
                               "https://geocoding-api.open-meteo.com/v1/search?count=1&language=pt&name="
@@ -1467,7 +1657,7 @@ jobs:
               }
 
               /** Usa os mesmos comandos dos botões de um fone de ouvido. */
-              private String controlarMusica(String acao) {
+              String controlarMusica(String acao) {
                   int tecla;
                   switch (acao) {
                       case "pausar": tecla = android.view.KeyEvent.KEYCODE_MEDIA_PAUSE; break;
@@ -1517,6 +1707,20 @@ jobs:
                           return tocarMusica(a.getString("busca"));
                       case "controlar_musica":
                           return controlarMusica(a.getString("acao"));
+                      case "protocolo":
+                          return Protocolos.executar(this, a);
+                      case "olhar":
+                          perguntaVisao = a.getString("pergunta");
+                          holoVisao = a.optBoolean("holograma");
+                          return abrirCamera(false);
+                      case "gestos":
+                          if (a.getBoolean("ativar")) return abrirCamera(true);
+                          OlhosActivity.fechar();
+                          return "Gestos desativados, senhor.";
+                      case "modo_tradutor":
+                          tradutor = a.getBoolean("ativar") ? a.optString("idioma", "en") : "";
+                          return tradutor.isEmpty() ? "Modo tradutor desligado, senhor."
+                                  : "Modo tradutor ligado, senhor.";
                       case "previsao_tempo":
                           return clima(a.getString("cidade"));
                       case "pesquisar":
@@ -1556,7 +1760,7 @@ jobs:
                           return null;
                   }
               }
-              private String executar(JSONObject acao) throws Exception {
+              String executar(JSONObject acao) throws Exception {
                   JSONObject argumentos = acao.optJSONObject("args");
                   String extra = extras(acao.getString("name"),
                           argumentos == null ? new JSONObject() : argumentos);
@@ -1624,7 +1828,7 @@ jobs:
               }
 
               /** Som de energia subindo (ou descendo), gerado na hora. */
-              private void efeitoSonoro(boolean sobe) {
+              void efeitoSonoro(boolean sobe) {
                   int total = TAXA * 12 / 10;
                   short[] som = new short[total];
                   double fase = 0;
@@ -1664,6 +1868,8 @@ jobs:
               @Override
               public void onDestroy() {
                   encerrado = true;
+                  instancia = null;
+                  Protocolos.parar(this);
                   estado = "DESLIGADO";
                   ultron = false;
                   principal.removeCallbacksAndMessages(null);
