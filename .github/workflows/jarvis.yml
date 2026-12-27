@@ -46,7 +46,7 @@ jobs:
                   minSdk 30
                   targetSdk 34
                   versionCode((System.getenv('GITHUB_RUN_NUMBER') ?: '1') as int)
-                  versionName '19.0'
+                  versionName '20.0'
               }
           }
           dependencies {
@@ -85,6 +85,13 @@ jobs:
                   </activity>
                   <activity android:name=".HoloActivity" android:exported="false" android:launchMode="singleTop"
                       android:configChanges="orientation|screenSize|screenLayout|keyboardHidden"/>
+                  <service android:name=".Musica" android:exported="true"
+                      android:label="Jarvis música"
+                      android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+                      <intent-filter>
+                          <action android:name="android.service.notification.NotificationListenerService"/>
+                      </intent-filter>
+                  </service>
                   <receiver android:name=".Inicio" android:exported="false">
                       <intent-filter>
                           <action android:name="android.intent.action.BOOT_COMPLETED"/>
@@ -490,6 +497,19 @@ jobs:
               }
           }
           EOF
+          cat > app/src/main/java/com/meu/jarvis/Musica.java <<'EOF'
+          package com.meu.jarvis;
+
+          import android.service.notification.NotificationListenerService;
+
+          /**
+           * Existe só para o Android deixar o Jarvis controlar o player de música.
+           * Não lê nem guarda nenhuma notificação.
+           */
+          public class Musica extends NotificationListenerService {
+          }
+          EOF
+
           cat > app/src/main/java/com/meu/jarvis/Inicio.java <<'EOF'
           package com.meu.jarvis;
 
@@ -667,12 +687,14 @@ jobs:
               }
 
               private void ajustes() {
-                  String[] opcoes = {"Trocar voz", "Trocar chave", "Permissão de sobrepor", "Desligar Jarvis"};
+                  String[] opcoes = {"Trocar voz", "Trocar chave", "Permissão de sobrepor", "Desligar Jarvis", "Permitir música"};
                   new AlertDialog.Builder(this).setTitle("Ajustes").setItems(opcoes, (a, qual) -> {
                       if (qual == 0) {
                           proximaVoz();
                       } else if (qual == 1) {
                           entrada.setVisibility(View.VISIBLE);
+                      } else if (qual == 4) {
+                          startActivity(new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS));
                       } else if (qual == 2) {
                           startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
                                   Uri.parse("package:" + getPackageName())));
@@ -1426,20 +1448,22 @@ jobs:
                   }
               }
 
+              /** Pede a música direto ao Spotify, sem abrir a tela dele. */
               private String tocarMusica(String busca) {
-                  if (!Settings.canDrawOverlays(this)
-                          || getSystemService(android.app.KeyguardManager.class).isKeyguardLocked())
-                      return "Para escolher a música preciso do celular desbloqueado, senhor.";
-                  Intent i = new Intent(android.provider.MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH)
-                          .setPackage("com.spotify.music")
-                          .putExtra(android.app.SearchManager.QUERY, busca)
-                          .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                  java.util.List<android.media.session.MediaController> sessoes;
                   try {
-                      startActivity(i);
-                  } catch (Exception e) {
-                      return "Não consegui abrir o Spotify, senhor.";
+                      sessoes = getSystemService(android.media.session.MediaSessionManager.class)
+                              .getActiveSessions(new android.content.ComponentName(this, Musica.class));
+                  } catch (SecurityException e) {
+                      return "Segure o dedo na tela do aplicativo e toque em Permitir música, senhor.";
                   }
-                  return "Procurando " + busca + " no Spotify, senhor.";
+                  for (android.media.session.MediaController c : sessoes) {
+                      if (c.getPackageName().equals("com.spotify.music")) {
+                          c.getTransportControls().playFromSearch(busca, null);
+                          return "Pedi " + busca + " ao Spotify, senhor.";
+                      }
+                  }
+                  return "O Spotify está fechado, senhor. Abra ele uma vez e deixe em segundo plano.";
               }
 
               /** Usa os mesmos comandos dos botões de um fone de ouvido. */
